@@ -1,0 +1,111 @@
+#ifndef OMNIVOICE_H
+#define OMNIVOICE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---------------------------------------------------------------------------
+// Opaque types
+// ---------------------------------------------------------------------------
+
+struct omnivoice_context;
+
+// ---------------------------------------------------------------------------
+// Generation parameters
+// ---------------------------------------------------------------------------
+
+struct omnivoice_params {
+    int   num_step;              // iterative decoding steps (default 32)
+    float guidance_scale;        // classifier-free guidance (default 2.0)
+    float t_shift;               // time-step shift (default 0.1)
+    float layer_penalty_factor;  // penalty for later codebook layers (default 5.0)
+    float position_temperature;  // gumbel temperature for position selection (default 5.0)
+    float class_temperature;     // token sampling temperature, 0 = greedy (default 0.0)
+    float speed;                 // speed factor (default 1.0)
+    float duration;              // fixed duration in seconds, 0 = auto-estimate (default 0)
+    bool  denoise;               // prepend <|denoise|> token (default true)
+    int   n_threads;             // number of threads (default 4)
+};
+
+struct omnivoice_params omnivoice_default_params(void);
+
+// ---------------------------------------------------------------------------
+// Context lifecycle
+// ---------------------------------------------------------------------------
+
+struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads);
+void omnivoice_free(struct omnivoice_context * ctx);
+
+// ---------------------------------------------------------------------------
+// Tokenization
+// ---------------------------------------------------------------------------
+
+// Tokenize text to token IDs. Returns number of tokens written.
+int omnivoice_tokenize(
+    struct omnivoice_context * ctx,
+    const char * text,
+    int32_t * tokens,
+    int n_max_tokens);
+
+// ---------------------------------------------------------------------------
+// Reference audio tokens I/O
+// ---------------------------------------------------------------------------
+
+// Load pre-extracted reference audio tokens from binary file.
+// Format: [num_codebooks(int32), num_frames(int32), tokens(int32 * C * T)]
+// Returns 0 on success.
+int omnivoice_load_ref_tokens(
+    const char * path,
+    int32_t ** tokens,     // output: allocated array [C * T]
+    int * n_codebooks,     // output: number of codebooks (should be 8)
+    int * n_frames);       // output: number of time frames
+
+void omnivoice_free_ref_tokens(int32_t * tokens);
+
+// Save generated audio tokens to binary file.
+int omnivoice_save_tokens(
+    const char * path,
+    const int32_t * tokens,
+    int n_codebooks,
+    int n_frames);
+
+// ---------------------------------------------------------------------------
+// Generation
+// ---------------------------------------------------------------------------
+
+// Generate audio tokens from text.
+// Returns 0 on success. Output tokens are written to *out_tokens (caller must free with omnivoice_free_ref_tokens).
+int omnivoice_generate(
+    struct omnivoice_context * ctx,
+    const char * text,
+    const char * language,           // nullable
+    const char * ref_text,           // nullable
+    const int32_t * ref_tokens,      // nullable, shape [C * T]
+    int ref_n_codebooks,
+    int ref_n_frames,
+    const char * instruct,           // nullable
+    struct omnivoice_params params,
+    int32_t ** out_tokens,           // output
+    int * out_n_codebooks,           // output
+    int * out_n_frames);             // output
+
+// ---------------------------------------------------------------------------
+// Utility
+// ---------------------------------------------------------------------------
+
+// Get the model's audio sampling rate (typically 24000).
+int omnivoice_get_sample_rate(struct omnivoice_context * ctx);
+
+// Print system info (ggml backends, etc.)
+const char * omnivoice_print_system_info(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // OMNIVOICE_H
