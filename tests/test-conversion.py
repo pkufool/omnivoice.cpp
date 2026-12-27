@@ -15,8 +15,8 @@ except ImportError:
     sys.exit(77)  # Optional converter dependencies
 
 
-def checkpoint(directory, with_decoder=False):
-    books, vocab = (8, 1025) if with_decoder else (2, 5)
+def checkpoint(directory):
+    books, vocab = 8, 1025
     config = {
         "audio_vocab_size": vocab, "audio_mask_id": vocab - 1, "num_audio_codebook": books,
         "llm_config": {
@@ -120,69 +120,62 @@ def main(cli):
         directory = Path(temp)
         checkpoint(directory)
         model = directory / "model.bin"
-        tokens = directory / "tokens.bin"
-        for storage in ("0", "1"):
-            subprocess.run([sys.executable, converter, "--model", directory,
-                            "--output", model, "--ftype", storage], check=True)
-            args = [cli, "-m", model, "-o", tokens, "-t", "None", "--num-step", "2", "--duration", "1"]
-            subprocess.run(args, check=True)
-            np.testing.assert_array_equal(np.fromfile(tokens, "<i4"), [2, 25] + [1] * 25 + [3] * 25)
-            assert subprocess.run([cli, "-m", model, "-t", "None", "-o", directory / "old.wav"]).returncode == 1
-            # A truncated payload must fail cleanly before inference.
-            model.write_bytes(model.read_bytes()[:-1])
-            assert subprocess.run(args).returncode == 1
+        wav = directory / "speech.WAV"
+        convert = [sys.executable, converter, "--model", directory, "--no-encoder", "--output", model]
+        args = [cli, "-m", model, "-t", "None", "--num-step", "2", "--duration", "4"]
 
-        checkpoint(directory, with_decoder=True)
+        # A conversion must produce a usable WAV decoder or fail before writing.
+        result = subprocess.run(convert, capture_output=True)
+        assert result.returncode != 0 and b"audio_tokenizer" in result.stderr and not model.exists()
+        codec = directory / "audio_tokenizer"
         frames = 100  # exercise the boundary between two decoder chunks
-        expected = decoder_fixture(directory / "audio_tokenizer", frames)
-        subprocess.run([sys.executable, converter, "--model", directory, "--no-encoder", "--output", model], check=True)
-        wav = directory / "speech.wav"
-        subprocess.run([cli, "-m", model, "-t", "None", "--num-step", "1",
-                        "--duration", "4", "-o", wav], check=True)
-        with wave.open(str(wav)) as f:
-            assert (f.getnchannels(), f.getframerate(), f.getsampwidth()) == (1, 24000, 2)
-            assert f.getnframes() == frames * 960
-            pcm = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
-        np.testing.assert_allclose(pcm, expected, rtol=0, atol=2)
+        expected = decoder_fixture(codec, frames)
+        for storage in ("0", "1"):
+            subprocess.run([*convert, "--ftype", storage], check=True)
+            result = subprocess.run([*args, "-o", wav], check=True, capture_output=True)
+            assert b"RTF=" in result.stderr and b"4.00 s of audio" in result.stderr
+            with wave.open(str(wav)) as f:
+                assert (f.getnchannels(), f.getframerate(), f.getsampwidth()) == (1, 24000, 2)
+                assert f.getnframes() == frames * 960
+                pcm = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
+            np.testing.assert_allclose(pcm, expected, rtol=0, atol=2)
+            if storage == "0":
+                model.write_bytes(model.read_bytes()[:-1])
+                assert subprocess.run([*args, "-o", wav]).returncode == 1
 
-        data = np.repeat(np.arange(1, 16, 2), frames)
-        np.array([8, frames, *data], dtype="<i4").tofile(tokens)
-        decoded = directory / "decoded.WAV"
-        args = [cli, "-m", model, "--decode-tokens", tokens, "-o", decoded]
-        subprocess.run(args, check=True)
-        assert decoded.read_bytes() == wav.read_bytes()
-        for options in (["--encode-audio", wav], ["-t", "None", "--ref-audio", wav]):
-            result = subprocess.run([cli, "-m", model, *options, "-o", directory / "ref.bin"],
-                                    capture_output=True)
-            assert result.returncode == 1 and b"no Higgs encoder" in result.stderr
-        assert subprocess.run([cli, "-m", model, "-t", "None", "--ref-tokens", tokens,
-                               "--ref-audio", wav, "-o", decoded]).returncode == 1
-        # Reject aliases of an input even when their spelling differs.
-        alias = directory / "audio_tokenizer" / ".." / model.name
-        assert subprocess.run([cli, "-m", model, "-t", "None", "-o", alias]).returncode == 1
-        assert subprocess.run([cli, "-m", model, "--decode-tokens", tokens, "-t", "None",
-                               "-o", decoded]).returncode == 1
-        data[0] = 1024
-        np.array([8, frames, *data], dtype="<i4").tofile(tokens)
-        assert subprocess.run(args).returncode == 1
+        def reject(options, message):
+            result = subprocess.run([*args, *options], capture_output=True)
+            assert result.returncode == 1 and message in result.stderr, result.stderr
 
-        # Invalid decoder weights must not replace a working binary.
+        old_output = directory / "speech.bin"
+        reject(["-o", old_output], b".wav")
+        assert not old_output.exists()
+        for flag in ("--ref-tokens", "--decode-tokens", "--encode-audio"):
+            reject([flag, wav, "-o", wav], b"unknown argument")
+        reject(["--ref-text", "None", "-o", wav], b"requires --ref-audio")
+        reject(["--ref-audio", wav, "-o", directory / "clone.wav"], b"no Higgs encoder")
+        alias = codec / ".." / wav.name
+        reject(["--ref-audio", wav, "-o", alias], b"output must differ")
+
+        benchmark = converter.parents[1] / "scripts/benchmark.py"
+        result = subprocess.run([sys.executable, benchmark, "--cli", cli, "-m", model, "--language", "None",
+                                 "--text", "None", "--steps", "1", "--warmup", "0", "--runs", "1",
+                                 "--duration", "0.06"], capture_output=True, check=True)
+        # The benchmark measures the actual WAV, including frame rounding.
+        assert b"median audio=0.0400" in result.stdout and b"wall_rtf=" in result.stdout
+
         original = model.read_bytes()
         # Presence of any encoder tensor requires the entire encoder.
         name = b"higgs.encoder.fc.bias"
         with model.open("ab") as f:
             f.write(struct.pack("<4i", 1, len(name), 0, 1024) + name + bytes(4096))
-        result = subprocess.run([cli, "-m", model, "-t", "None", "-o", tokens], capture_output=True)
-        assert result.returncode == 1 and b"missing tensor: higgs.encoder." in result.stderr
+        reject(["-o", wav], b"missing tensor: higgs.encoder.")
         model.write_bytes(original)
-        codec = directory / "audio_tokenizer"
+
+        # Invalid decoder weights must not replace a working binary.
         (codec / "model.safetensors").write_bytes(b"truncated")
-        assert subprocess.run([sys.executable, converter, "--model", directory,
-                               "--output", model]).returncode != 0
+        assert subprocess.run(convert).returncode != 0
         assert model.read_bytes() == original
-        subprocess.run([sys.executable, converter, "--model", directory, "--no-codec",
-                        "--output", model], check=True)
-        assert b"higgs." not in model.read_bytes()
 
 
 if __name__ == "__main__":

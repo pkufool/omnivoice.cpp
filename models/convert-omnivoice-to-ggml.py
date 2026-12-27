@@ -43,9 +43,7 @@ def get_parser():
         choices=[0, 1],
         help="Transformer precision: 0=float32, 1=float16 (default: 1)",
     )
-    codec = parser.add_mutually_exclusive_group()
-    codec.add_argument("--codec", type=Path, help="Local Higgs audio_tokenizer directory")
-    codec.add_argument("--no-codec", action="store_true", help="Export a token-only model")
+    parser.add_argument("--codec", type=Path, help="Local Higgs audio_tokenizer directory")
     parser.add_argument("--no-encoder", action="store_true",
                         help="Omit the reference audio encoder and keep the WAV decoder")
     return parser
@@ -266,7 +264,7 @@ def main():
         from huggingface_hub import snapshot_download
 
         patterns = ["config.json", "tokenizer.json", "model*.safetensors"]
-        if not args.no_codec and not args.codec:
+        if not args.codec:
             patterns += ["audio_tokenizer/config.json", "audio_tokenizer/model.safetensors"]
         directory = Path(snapshot_download(args.model, allow_patterns=patterns))
 
@@ -279,9 +277,11 @@ def main():
         raise FileNotFoundError(f"No OmniVoice safetensors weights in {directory}")
 
     codec = args.codec or directory / "audio_tokenizer"
-    if not args.no_codec and not args.codec and not codec.is_dir():
-        print("No audio_tokenizer directory, exporting a token-only model.")
-        args.no_codec = True
+    if not (codec / "config.json").is_file() or not (codec / "model.safetensors").is_file():
+        raise FileNotFoundError(
+            f"Missing Higgs config.json or model.safetensors in {codec}. "
+            "Include the audio_tokenizer directory or specify --codec PATH."
+        )
 
     # Only replace the requested output after all weights have been validated.
     output_path = Path(args.output)
@@ -290,8 +290,7 @@ def main():
         with pending.open("wb") as output:
             write_header(output, config, args.ftype)
             write_tokenizer(output, tokenizer, config["llm_config"]["vocab_size"])
-            if not args.no_codec:
-                write_codec(output, codec, config, not args.no_encoder)
+            write_codec(output, codec, config, not args.no_encoder)
             for path in weights:
                 print(f"Converting {path.name}...")
                 with safe_open(path, framework="numpy") as checkpoint:
@@ -299,7 +298,7 @@ def main():
                         if name != "codebook_layer_offsets":
                             write_tensor(output, name, checkpoint.get_tensor(name), args.ftype)
         pending.replace(output_path)
-    print(f"Done! Output: {output_path} ({output_path.stat().st_size / 1024**2:.1f} MB)")
+    print(f"Done! Output: {output_path} ({output_path.stat().st_size / 1024**2:.1f} MiB)")
 
 
 if __name__ == "__main__":

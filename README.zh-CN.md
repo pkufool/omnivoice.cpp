@@ -1,0 +1,229 @@
+# omnivoice.cpp
+
+[English](README.md) · **简体中文**
+
+用 C++17 在本地运行 [OmniVoice](https://github.com/k2-fsa/OmniVoice)。输入 UTF-8 文本，即可生成 **24 kHz、单声道、16 位 PCM 格式的 WAV 文件**。同一个命令行程序支持自动选择音色、用文字描述音色，以及通过参考录音克隆音色。
+
+推理使用仓库自带的 [ggml](ggml/) CPU 后端和 ICU。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
+
+[编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
+
+## 编译
+
+需要支持 C++17 的编译器、CMake 和 ICU 开发库。在 macOS 上先安装 Xcode Command Line Tools，再用 Homebrew 安装依赖。
+
+```sh
+brew install cmake icu4c
+```
+
+在 Debian 或 Ubuntu 上，可以一起安装编译工具和 Python 虚拟环境支持。
+
+```sh
+sudo apt update
+sudo apt install build-essential cmake git libicu-dev python3-venv
+```
+
+仓库已包含 ggml 源码，无需单独安装。建议使用 Release 配置编译。
+
+```sh
+git clone https://github.com/pkufool/omnivoice.cpp.git
+cd omnivoice.cpp
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target omnivoice-cli -j
+./build/bin/omnivoice-cli --help
+```
+
+下文命令均在项目根目录执行。默认构建方式会生成动态库，运行时程序会从构建目录加载这些库，请保留完整的构建目录。
+
+## 转换模型
+
+如果已经有转换好的完整模型，可以直接跳到[合成语音](#合成语音)，将示例中的 `models/omnivoice.bin` 换成实际路径。
+
+[转换脚本](models/convert-omnivoice-to-ggml.py) 会从 [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 下载所需文件，把 Transformer、文本分词器、Higgs Audio V2 编码器和解码器打包到一个模型文件中。请预留足够的磁盘空间，以便同时存放原始权重和转换后的模型。
+
+```sh
+python3 -m venv build/venv
+build/venv/bin/python -m pip install numpy safetensors huggingface_hub
+build/venv/bin/python models/convert-omnivoice-to-ggml.py \
+    --model k2-fsa/OmniVoice \
+    --output models/omnivoice.bin
+```
+
+如果已下载原始模型，将 `--model` 改成 `--model /path/to/OmniVoice` 即可离线转换。本地目录结构如下，Transformer 也支持文件名为 `model-*-of-*.safetensors` 的分片权重。
+
+```text
+OmniVoice/
+├── config.json
+├── tokenizer.json
+├── model.safetensors
+└── audio_tokenizer/
+    ├── config.json
+    └── model.safetensors
+```
+
+| 转换参数 | 用途 |
+| --- | --- |
+| `--codec PATH` | 从指定的本地目录读取音频编解码器的配置和权重。 |
+| `--ftype 1` | 默认选项。Transformer 矩阵使用 F16，完整模型约 1.83 GiB。 |
+| `--ftype 0` | Transformer 矩阵使用 F32，方便对比精度。占用更多内存，生成结果也可能不同。 |
+| `--no-encoder` | 只需要自动音色或音色设计时，可省去约 618 MiB 的编码器权重。该模型无法用参考录音克隆音色。 |
+
+转换时始终保留解码器。音频编解码器权重均使用 F32。`.bin` 是通过 `-m` 加载的模型文件。命令行程序接收文本和可选的参考 WAV，只输出 WAV 文件。
+
+## 合成语音
+
+### 自动选择音色
+
+```sh
+./build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --language zh -t "你好，欢迎使用本地语音合成。" \
+    -o hello-zh.wav
+
+./build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --language en -t "Hello, this is my first local speech sample." \
+    -o hello.wav
+```
+
+### 音色克隆
+
+建议使用 3 到 10 秒的清晰单人录音。将**录音中实际说过的话**填入 `--ref-text`，将**希望生成的新句子**填入 `-t`。程序允许省略参考文本，但不会自动识别录音内容。准确的参考文本有助于估算目标语速。
+
+如果手边没有录音，可以先合成一句话作为参考，再用相同音色合成另一句话。使用自己的录音时，跳过第一条命令，替换第二条命令中的参考文件和对应文本即可。
+
+```sh
+./build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --language zh --duration 4.16 \
+    -t "清晨的阳光穿过树叶，照在窗前的书桌上。" \
+    -o reference-zh.wav
+
+./build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --language zh \
+    --ref-audio reference-zh.wav \
+    --ref-text "清晨的阳光穿过树叶，照在窗前的书桌上。" \
+    -t "推开窗户，我听见了远处的鸟鸣。" \
+    -o clone-zh.wav
+```
+
+支持 8、16、24、32 位整数 PCM 和 32 位浮点 WAV，采样率范围为 1 至 384 kHz，声道数为 1 至 32。程序会对各声道取平均值，重采样到 24 kHz，并舍弃末尾不足 40 毫秒的一帧。参考音频至少需要一帧，最长 60 秒。编码器不会自动去除静音或调整响度，建议提前剪掉过长的停顿，并适当提高音量过低的录音电平。
+
+### 音色设计
+
+通过 `--instruct` 描述需要的音色，`-t` 中只填写朗读内容。下面的示例使用偏低的女声和英式口音。
+
+```sh
+./build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --language en --instruct "female, low pitch, british accent" \
+    -t "The train will arrive at platform three." \
+    -o designed.wav
+```
+
+## 命令行参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-m, --model PATH` | 必填 | 转换后的模型文件。 |
+| `-t, --text TEXT` | 必填 | 待合成的 UTF-8 文本。含空格时请使用引号。 |
+| `-o, --output PATH` | 必填 | 输出文件名须以 `.wav` 结尾，大小写均可。已有的输出文件会被覆盖。 |
+| `--language LANG` | 未指定 | 目标语言代码，例如 `zh` 或 `en`。 |
+| `--ref-audio PATH` | 无 | 克隆音色的参考 WAV，需要完整模型。 |
+| `--ref-text TEXT` | 无 | `--ref-audio` 对应的文字。 |
+| `--instruct TEXT` | 无 | 用于音色设计的文字描述。 |
+| `--duration F` | `0` | 正数指定时长，单位为秒，按 40 毫秒一帧生成。零表示自动估算。 |
+| `--speed F` | `1.0` | 自动估算时使用的语速倍率，必须大于零。大于 1 时语音更短。指定时长后此项不生效。 |
+| `--threads INT` | `4` | CPU 推理线程数。 |
+| `--num-step INT` | `32` | 迭代解码步数。减少步数可以缩短推理时间，也可能影响清晰度和音色相似度。 |
+| `--guidance-scale F` | `2.0` | 无分类器引导强度。设为零时跳过无条件分支。 |
+| `--t-shift F` | `0.1` | 正数，调整每一步填充位置的数量分布。 |
+| `--layer-penalty F` | `5.0` | 降低靠后码本的填充优先级。 |
+| `--pos-temp F` | `5.0` | 选择填充位置时的随机程度。 |
+| `--class-temp F` | `0.0` | 零表示选择最高分的类别，正数表示在每个码本得分前 10% 的类别中采样。 |
+| `--no-denoise` | 关闭 | 克隆时省略降噪指令。 |
+| `-h, --help` | | 显示帮助并退出。 |
+
+需要对比贪心解码结果时，可以把两个温度参数都设为零。若语速过快或句尾被截断，可以增加 `--duration`，或在自动估算时降低 `--speed`。程序会合成完整的一段语音，再写入 WAV。长文建议按句切分。
+
+## 性能测试
+
+**实时率（RTF）= 处理耗时 ÷ 生成音频时长**。两个时间都用秒计算，数值越小越快。RTF 为 0.5 表示耗时 1 秒可以生成 2 秒的音频。
+
+- **推理 RTF** 由命令行程序输出。计时涵盖读取和编码参考音频（如有）、文本处理、Transformer 生成和波形解码，不含加载模型及写入 WAV 的时间。
+- **端到端 RTF** 由 [scripts/benchmark.py](scripts/benchmark.py) 测量。每次启动新的进程，计时从启动开始，直到进程退出，包含加载模型、写入 WAV 和释放资源。分母取输出 WAV 的实际时长，参考音频时长不计入分母。
+
+### CPU 实测
+
+测试机器为 Apple M4 Pro，12 核 CPU、24 GiB 内存，运行 macOS 26.7.3 arm64。使用 Release 构建和完整模型，Transformer 使用 F16，编解码器使用 F32，引导强度为 2.0。每次生成 3.60 秒英文语音，克隆时使用 4.16 秒的合成参考音频。每组先预热一次，再测三次，表中各列分别取中位数。未清空系统文件缓存。
+
+| 模式 | 线程数 | 步数 | 推理耗时（秒） | 端到端耗时（秒） | 推理 RTF | 端到端 RTF |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 普通合成 | 4 | 32 | 19.32 | 19.80 | 5.37 | 5.50 |
+| 音色克隆 | 4 | 32 | 32.53 | 33.03 | 9.04 | 9.17 |
+| 普通合成 | 4 | 8 | 5.15 | 5.61 | 1.43 | 1.56 |
+| 音色克隆 | 4 | 8 | 9.34 | 9.79 | 2.59 | 2.72 |
+| 普通合成 | 8 | 32 | 11.77 | 12.24 | 3.27 | 3.40 |
+| 音色克隆 | 8 | 32 | 19.73 | 20.22 | 5.48 | 5.62 |
+| 普通合成 | 8 | 8 | 3.01 | 3.47 | 0.84 | 0.96 |
+| 音色克隆 | 8 | 8 | 5.58 | 6.04 | 1.55 | 1.68 |
+
+在这组输入上，使用 8 个线程、8 步解码时，普通合成的端到端耗时为 3.47 秒，略快于音频播放速度。克隆耗时为 6.04 秒，其中参考音频编码约需 0.81 秒，Transformer 生成约需 4.50 秒。参考音频还会增加 Transformer 每一步的上下文长度。测试没有对音质打分，减少步数后请试听并对比。
+
+### 复现性能测试
+
+为了和表格中的英文输入保持一致，先生成英文参考音频。测试脚本仅依赖 Python 标准库，输出 WAV 保存在临时目录中。只测普通语音合成时，去掉两个参考音频参数即可。
+
+```sh
+./build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --language en --duration 4.16 \
+    -t "The morning sun was just beginning to shine through the trees." \
+    -o reference.wav
+
+python3 scripts/benchmark.py \
+    --cli build/bin/omnivoice-cli -m models/omnivoice.bin \
+    --threads 4 --steps 32 8 --warmup 1 --runs 3 \
+    --language en --duration 3.6 \
+    --text "I could hear the birds singing outside my window." \
+    --ref-audio reference.wav \
+    --ref-text "The morning sun was just beginning to shine through the trees."
+```
+
+将 `--threads 4` 改为 `--threads 8` 再运行一次，即可复现后四行的测试配置。将 `--duration` 设为 `0` 可以测量自动估算时长时的性能。脚本会分别显示模型加载、参考音频编码、语音生成、波形解码和写入文件的耗时（秒），同时输出每次的 RTF 及各项中位数。比较两组结果时，建议只改变一个参数。
+
+## 实现原理
+
+1. [文本分词器](src/tokenizer.cpp) 使用 ICU 进行 Unicode 规范化，再使用 Qwen 的字节级 BPE 分词。未指定时长时，会根据文本及参考音频估算目标帧数。
+2. 克隆时，[Higgs 编码器](src/higgs-encoder.cpp) 融合 24 kHz DAC 声学特征与 16 kHz HuBERT 语义特征，通过残差向量量化为每帧生成八个码本索引。
+3. [基于 Qwen3 的模型](src/omnivoice.cpp) 先遮盖全部目标位置，再依据文本和参考音频，逐步填充置信度最高的位置。
+4. [Higgs 解码器](src/higgs.cpp) 按带重叠区域的分块还原波形。每秒 25 帧，每帧对应 960 个采样点。[WAV 写入模块](src/wav.cpp) 将非静音音频的峰值归一化到 0.9。
+
+### 集成到 C 或 C++ 程序
+
+[公共 C API](include/omnivoice.h) 提供分阶段调用接口。可参考[命令行实现](examples/cli/cli.cpp) 中的错误处理和资源管理方式。
+
+- 调用 `omnivoice_init_from_file` 创建上下文。连续处理多个请求时，复用上下文可以避免重复加载模型。
+- 如需克隆，使用 `omnivoice_encode_wav` 读取文件，或用 `omnivoice_encode_audio` 传入单声道浮点采样。多次使用同一参考录音时可以复用内存中的编码结果。
+- 调用 `omnivoice_default_params` 获取默认参数，依次执行 `omnivoice_generate` 和 `omnivoice_decode_audio`。解码得到单声道浮点波形，调用 `omnivoice_save_wav` 可保存为 PCM16 WAV。
+- 使用 `omnivoice_free_audio` 释放波形，使用 `omnivoice_free_ref_tokens` 分别释放参考和生成的码本索引，最后调用 `omnivoice_free` 释放上下文。
+
+## 运行测试
+
+构建全部目标后可以离线运行测试。转换脚本与命令行程序的集成测试需要 NumPy 和 safetensors。若要用 PyTorch 的已知结果验证完整编码器，在配置命令中加入 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"`。
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON \
+    -DPython3_EXECUTABLE="$PWD/build/venv/bin/python"
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+## 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| CMake 找不到 ICU | 安装开发库并指定 `-DICU_ROOT=/path/to/icu`。使用 Homebrew 时可以传入 `-DICU_ROOT="$(brew --prefix icu4c)"`。 |
+| 缺少 Higgs 编码器、解码器或 BPE 合并规则 | 使用当前转换脚本和完整原始模型重新转换。需要克隆时请省略 `--no-encoder`。 |
+| 无法读取参考音频 | 检查格式和时长是否符合要求，压缩音频请先转换为 PCM WAV。 |
+| 无法写入输出 | 确保父目录已存在，并使用与输入文件不同的 `.wav` 路径。 |
+| 推理速度较慢 | 确认使用 Release 构建，对比不同线程数，并尝试减少解码步数。选择参数前请试听生成结果。 |
+
+## 致谢与许可
+
+本项目基于 [OmniVoice](https://github.com/k2-fsa/OmniVoice)、[ggml](https://github.com/ggml-org/ggml) 和 [Higgs Audio V2](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer)，C++ 实现参考了 [whisper.cpp](https://github.com/ggml-org/whisper.cpp)。项目代码使用 [Apache License 2.0](LICENSE) 许可。

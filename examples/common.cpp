@@ -9,17 +9,14 @@
 
 void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "\n");
-    fprintf(stderr, "usage: %s [options]\n", prog);
+    fprintf(stderr, "usage: %s -m MODEL -t TEXT -o OUTPUT.wav [options]\n", prog);
     fprintf(stderr, "\n");
     fprintf(stderr, "options:\n");
     fprintf(stderr, "  -h,  --help              show this help message\n");
     fprintf(stderr, "  -m,  --model PATH        path to ggml model file (required)\n");
-    fprintf(stderr, "  -t,  --text TEXT         text to synthesize\n");
-    fprintf(stderr, "       --encode-audio PATH  encode a reference WAV to a token file\n");
-    fprintf(stderr, "       --decode-tokens PATH  decode an existing token file instead of using --text\n");
-    fprintf(stderr, "  -o,  --output PATH       .wav for 24 kHz mono audio or .bin for tokens (required)\n");
+    fprintf(stderr, "  -t,  --text TEXT         text to synthesize (required)\n");
+    fprintf(stderr, "  -o,  --output PATH       24 kHz mono PCM16 .wav file (required)\n");
     fprintf(stderr, "       --ref-audio PATH    reference WAV for voice cloning\n");
-    fprintf(stderr, "       --ref-tokens PATH   pre-extracted reference audio tokens\n");
     fprintf(stderr, "       --ref-text TEXT      reference text for voice cloning\n");
     fprintf(stderr, "       --language LANG      language code (e.g., en, zh)\n");
     fprintf(stderr, "       --instruct TEXT      voice design instruction\n");
@@ -77,10 +74,7 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         if      (arg == "-m" || arg == "--model")  params.model_path = value;
         else if (arg == "-t" || arg == "--text")   params.text = value;
         else if (arg == "-o" || arg == "--output") params.output_path = value;
-        else if (arg == "--decode-tokens")  params.decode_path = value;
-        else if (arg == "--encode-audio")   params.encode_path = value;
         else if (arg == "--ref-audio")      params.ref_audio_path = value;
-        else if (arg == "--ref-tokens")     params.ref_tokens_path = value;
         else if (arg == "--ref-text")       params.ref_text = value;
         else if (arg == "--language")       params.language = value;
         else if (arg == "--instruct")       params.instruct = value;
@@ -107,34 +101,18 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         fprintf(stderr, "error: --model is required\n");
         return false;
     }
-    if (!params.text.empty() + !params.decode_path.empty() + !params.encode_path.empty() != 1) {
-        fprintf(stderr, "error: provide exactly one of --text, --encode-audio or --decode-tokens\n");
+    if (params.text.empty()) {
+        fprintf(stderr, "error: --text is required\n");
         return false;
     }
-    if (!params.ref_audio_path.empty() && !params.ref_tokens_path.empty()) {
-        fprintf(stderr, "error: choose either --ref-audio or --ref-tokens\n");
+    if (params.ref_audio_path.empty() && !params.ref_text.empty()) {
+        fprintf(stderr, "error: --ref-text requires --ref-audio\n");
         return false;
     }
-    if (params.text.empty() && (!params.ref_audio_path.empty() || !params.ref_tokens_path.empty() ||
-                                !params.ref_text.empty())) {
-        fprintf(stderr, "error: reference options require --text\n");
-        return false;
-    }
-    if (params.output_path.empty()) {
-        fprintf(stderr, "error: --output is required\n");
-        return false;
-    }
-    if (params.output_path.size() >= 4) {
-        auto suffix = params.output_path.substr(params.output_path.size() - 4);
-        for (char & ch : suffix) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-        params.output_wav = suffix == ".wav";
-    }
-    if (!params.decode_path.empty() && !params.output_wav) {
-        fprintf(stderr, "error: --decode-tokens requires a .wav output\n");
-        return false;
-    }
-    if (!params.encode_path.empty() && params.output_wav) {
-        fprintf(stderr, "error: use a token output such as ref.bin with --encode-audio\n");
+    auto suffix = std::filesystem::path(params.output_path).extension().string();
+    for (char & ch : suffix) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    if (suffix != ".wav") {
+        fprintf(stderr, "error: --output must specify a .wav file\n");
         return false;
     }
     auto same_file = [&](const std::string & input) {
@@ -142,8 +120,7 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         return !input.empty() && (input == params.output_path ||
                 std::filesystem::equivalent(input, params.output_path, ec));
     };
-    if (same_file(params.model_path) || same_file(params.decode_path) || same_file(params.encode_path) ||
-            same_file(params.ref_tokens_path) || same_file(params.ref_audio_path)) {
+    if (same_file(params.model_path) || same_file(params.ref_audio_path)) {
         fprintf(stderr, "error: output must differ from input files\n");
         return false;
     }
