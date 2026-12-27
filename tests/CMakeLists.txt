@@ -1,0 +1,40 @@
+add_executable(omnivoice-test test-api.cpp)
+target_link_libraries(omnivoice-test PRIVATE omnivoice)
+add_test(NAME omnivoice-api COMMAND omnivoice-test)
+
+if (TARGET omnivoice-cli)
+    add_test(NAME cli-help COMMAND omnivoice-cli --help)
+    add_test(NAME cli-missing-value COMMAND omnivoice-cli --text)
+    add_test(NAME cli-invalid-number COMMAND omnivoice-cli --num-step 3oops)
+    set_tests_properties(cli-missing-value PROPERTIES PASS_REGULAR_EXPRESSION "missing value.*--text")
+    set_tests_properties(cli-invalid-number PROPERTIES PASS_REGULAR_EXPRESSION "invalid value for --num-step")
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if (Python3_Interpreter_FOUND)
+        add_test(NAME converter-cli COMMAND Python3::Interpreter
+            ${CMAKE_CURRENT_SOURCE_DIR}/test-conversion.py $<TARGET_FILE:omnivoice-cli>)
+        set_tests_properties(converter-cli PROPERTIES SKIP_RETURN_CODE 77)
+
+        # Python loads the converter's shared library directly. For sanitizer
+        # builds use a separate uninstrumented converter library if provided.
+        set(OMNIVOICE_TEST_GGML_LIB "" CACHE FILEPATH "Shared ggml-base for the quantized converter test")
+        if (NOT OMNIVOICE_TEST_GGML_LIB AND BUILD_SHARED_LIBS
+                AND NOT CMAKE_C_FLAGS MATCHES "sanitize" AND NOT CMAKE_CXX_FLAGS MATCHES "sanitize"
+                AND NOT GGML_SANITIZE_ADDRESS AND NOT GGML_SANITIZE_UNDEFINED AND NOT GGML_SANITIZE_THREAD)
+            set(OMNIVOICE_TEST_GGML_LIB $<TARGET_FILE:ggml-base>)
+        endif()
+        if (OMNIVOICE_TEST_GGML_LIB)
+            add_test(NAME quantized-cli COMMAND Python3::Interpreter
+                ${CMAKE_CURRENT_SOURCE_DIR}/test-conversion.py $<TARGET_FILE:omnivoice-cli> "${OMNIVOICE_TEST_GGML_LIB}")
+            set_tests_properties(quantized-cli PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+    endif()
+endif()
+
+add_executable(omnivoice-test-audio test-audio.cpp)
+target_link_libraries(omnivoice-test-audio PRIVATE omnivoice)
+add_test(NAME wav-and-resampling COMMAND omnivoice-test-audio)
+
+set(OMNIVOICE_TEST_MODEL "" CACHE FILEPATH "Full converted OmniVoice model for optional Higgs integration tests")
+if (OMNIVOICE_TEST_MODEL)
+    add_test(NAME higgs-encoder COMMAND omnivoice-test-audio "${OMNIVOICE_TEST_MODEL}")
+endif()
