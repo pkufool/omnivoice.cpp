@@ -5,6 +5,7 @@ Usage:
     python convert-omnivoice-to-ggml.py --model k2-fsa/OmniVoice --output omnivoice-model.bin
     python convert-omnivoice-to-ggml.py --model ./local_model_dir --output omnivoice-model.bin --ftype 0
     python convert-omnivoice-to-ggml.py --model ./local_model_dir --output voice-q8.bin --ftype q8_0
+    python convert-omnivoice-to-ggml.py --model ./local_model_dir --output voice-small.bin --ftype q8_0 --codec-ftype f16
 
 The output binary can be loaded by the omnivoice.cpp C++ inference engine.
 """
@@ -107,6 +108,8 @@ def get_parser():
     )
     parser.add_argument("--ggml-lib", type=Path, help="Path to a shared ggml-base library for quantization")
     parser.add_argument("--codec", type=Path, help="Local Higgs audio_tokenizer directory")
+    parser.add_argument("--codec-ftype", type=precision, choices=("f32", "f16", "q8_0"), default="f32",
+                        help="Higgs encoder and decoder weight precision (default f32)")
     parser.add_argument("--no-encoder", action="store_true",
                         help="Omit the reference audio encoder and keep the WAV decoder")
     return parser
@@ -168,12 +171,11 @@ def write_header(output, config, ftype):
 def write_tensor(output, name, tensor, ftype, quantizer=None):
     if tensor.ndim not in (1, 2):
         raise ValueError(f"Unexpected shape {tensor.shape} for {name}")
-    # Only quantize Qwen matrices. Keep the audio embedding and prediction
-    # head in F16, and all normalization and codec parameters in F32.
+    # Keep all vectors (normalization, biases and Snake parameters) in F32.
     storage = 0
     if tensor.ndim == 2:
         storage = 1 if ftype else 0
-        if quantizer and name.startswith("llm."):
+        if quantizer:
             if tensor.shape[1] % quantizer.block == 0:
                 storage = quantizer.type
             else:
@@ -269,8 +271,8 @@ def write_encoder(checkpoint, codec, emit):
         layer(f"quantizer.quantizers.{i}.project_in", (64, 1024))
 
 
-def write_codec(output, directory, config, with_encoder):
-    """Keep the codec in F32 to preserve nearest-neighbor decisions."""
+def write_codec(output, directory, config, with_encoder, ftype, quantizer):
+    """Reduce convolution and HuBERT weights, keeping RVQ and fusion in F32."""
     codec = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     dac = codec["acoustic_model_config"]
     channels = dac["decoder_hidden_size"]
@@ -298,7 +300,12 @@ def write_codec(output, directory, config, with_encoder):
                 data = data.transpose(2, 1, 0).reshape(-1, shape[0])
             elif data.ndim == 3:
                 data = data.reshape(shape[0], -1)
-            write_tensor(output, group + name, np.ascontiguousarray(data), 0)
+            # Errors in the first two acoustic blocks change many downstream
+            # reference IDs. Keep them and the RVQ/fusion path in F32.
+            full = name.startswith(("quantizer.", "fc.", "fc2.", "acoustic_encoder.conv1.",
+                                    "acoustic_encoder.block.0.", "acoustic_encoder.block.1."))
+            write_tensor(output, group + name, np.ascontiguousarray(data),
+                         0 if full else ftype, None if full else quantizer)
 
         for i in range(8):
             prefix = f"quantizer.quantizers.{i}."
@@ -335,6 +342,8 @@ def main():
     args = get_parser().parse_args()
     ftype = TYPES[args.ftype]
     quantizer = Quantizer(args.ftype, args.ggml_lib) if ftype > 1 else None
+    codec_ftype = TYPES[args.codec_ftype]
+    codec_quantizer = Quantizer(args.codec_ftype, args.ggml_lib) if codec_ftype > 1 else None
     directory = Path(args.model)
     if not directory.is_dir():
         from huggingface_hub import snapshot_download
@@ -366,13 +375,17 @@ def main():
         with pending.open("wb") as output:
             write_header(output, config, ftype)
             write_tokenizer(output, tokenizer, config["llm_config"]["vocab_size"])
-            write_codec(output, codec, config, not args.no_encoder)
+            write_codec(output, codec, config, not args.no_encoder, codec_ftype, codec_quantizer)
+            if codec_quantizer:
+                print(f"Quantized {codec_quantizer.matrices} Higgs matrices to {args.codec_ftype}")
             for path in weights:
                 print(f"Converting {path.name}...")
                 with safe_open(path, framework="numpy") as checkpoint:
                     for name in checkpoint.keys():
                         if name != "codebook_layer_offsets":
-                            write_tensor(output, name, checkpoint.get_tensor(name), ftype, quantizer)
+                            # Audio embeddings and the prediction head stay floating point.
+                            write_tensor(output, name, checkpoint.get_tensor(name), ftype,
+                                         quantizer if name.startswith("llm.") else None)
         if quantizer:
             if not quantizer.matrices:
                 raise ValueError(f"No transformer matrices compatible with {args.ftype}")

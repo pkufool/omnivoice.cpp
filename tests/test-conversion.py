@@ -116,6 +116,27 @@ def decoder_fixture(directory, frames):
     return np.floor(x / np.max(np.abs(x)) * 0.9 * 32768)
 
 
+def check_codec(model, wav, args, expected, storage):
+    data = model.read_bytes()
+    for name, kind in ((b"llm.embed_tokens.weight", 1),
+                       (b"higgs.quantizer.quantizers.0.codebook.embed", 0),
+                       (b"higgs.quantizer.quantizers.1.project_out.weight", 0),
+                       (b"higgs.fc2.weight", 0),
+                       (b"higgs.acoustic_decoder.conv1.weight", storage),
+                       (b"higgs.acoustic_decoder.block.0.conv_t1.weight", storage),
+                       (b"higgs.acoustic_decoder.block.0.res_unit1.conv1.weight", storage),
+                       (b"higgs.acoustic_decoder.block.4.res_unit1.conv1.weight", 1)):
+        assert struct.unpack_from("<i", data, data.index(name) - 12)[0] == kind, name
+    for name in (b"higgs.acoustic_decoder.snake1.alpha", b"higgs.acoustic_decoder.conv2.bias"):
+        assert struct.unpack_from("<i", data, data.index(name) - 8)[0] == 0
+    subprocess.run(args, check=True)
+    with wave.open(str(wav)) as f:
+        pcm = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
+    assert pcm.shape == expected.shape
+    error = np.linalg.norm(pcm - expected) / np.linalg.norm(expected)
+    assert error < (0.01 if storage == 1 else 0.05), error
+
+
 def test_quantized(cli, library):
     converter = Path(__file__).resolve().parents[1] / "models/convert-omnivoice-to-ggml.py"
     with TemporaryDirectory() as temp:
@@ -145,6 +166,23 @@ def test_quantized(cli, library):
             assert subprocess.run(args).returncode == 1
         model.write_bytes(data[:index + len(b"llm.embed_tokens.weight") + 1])
         assert subprocess.run(args).returncode == 1
+
+        # Codec quantization is independent of the F16 transformer. Narrow
+        # decoder rows fall back to F16 even in a Q8_0 model.
+        subprocess.run([sys.executable, converter, "--model", directory, "--no-encoder",
+                        "--ggml-lib", library, "--codec-ftype", "Q8_0", "--output", model], check=True)
+        check_codec(model, wav, args, expected, 8)
+
+        # Simulate a correctly sized quantized codebook. The encoder needs F32
+        # tables for squared norms, so reject this before constructing a graph.
+        name = b"higgs.quantizer.quantizers.0.codebook.embed"
+        data_q8 = model.read_bytes()
+        index = data_q8.index(name)
+        start = index + len(name)
+        model.write_bytes(data_q8[:index - 12] + struct.pack("<i", 8) + data_q8[index - 8:start]
+                          + bytes(1024 * 2 * 34) + data_q8[start + 1024 * 64 * 4:])
+        result = subprocess.run(args, capture_output=True)
+        assert result.returncode == 1 and b"unexpected quantized tensor" in result.stderr
 
         # A model with only narrow rows cannot be converted to K blocks.
         checkpoint(directory, width=32)
@@ -184,6 +222,9 @@ def main(cli):
             if storage == "0":
                 model.write_bytes(model.read_bytes()[:-1])
                 assert subprocess.run([*args, "-o", wav]).returncode == 1
+
+        subprocess.run([*convert, "--codec-ftype", "f16"], check=True)
+        check_codec(model, wav, [*args, "-o", wav], expected, 1)
 
         def reject(options, message):
             result = subprocess.run([*args, *options], capture_output=True)

@@ -294,7 +294,8 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
     if (!model.ctx_w) throw std::runtime_error("failed to initialize weight context");
     ctx.backend = ggml_backend_cpu_init();
     if (!ctx.backend) throw std::runtime_error("failed to initialize CPU backend");
-    auto packed_type = hp.ftype > 1 ? cpu_repack_type(ctx.backend) : nullptr;
+    // Higgs matrices can be quantized independently of the transformer.
+    auto packed_type = cpu_repack_type(ctx.backend);
     ggml_backend_buffer_ptr probe(packed_type ? ggml_backend_buft_alloc_buffer(packed_type, 0) : nullptr);
 
     std::vector<std::pair<ggml_tensor *, tensor_record>> weights;
@@ -304,15 +305,23 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
                 record.height != std::max(1, height)) {
             throw std::runtime_error("shape mismatch: " + name);
         }
+        const auto file_type = static_cast<ggml_type>(record.type);
+        const bool codec_matrix = codec && height && name.find(".codebook.embed") == std::string::npos;
         ggml_type type = hp.ftype && height && !codec ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        if (codec_matrix) type = file_type;
         auto * storage = model.ctx_w;
-        if (ggml_is_quantized(static_cast<ggml_type>(record.type))) {
-            if (codec || !height || record.type != hp.ftype || name.find("llm.") != 0) {
+        if (ggml_is_quantized(file_type)) {
+            const bool valid = codec ? codec_matrix && file_type == GGML_TYPE_Q8_0
+                                     : height && record.type == hp.ftype && name.find("llm.") == 0;
+            if (!valid) {
                 throw std::runtime_error("unexpected quantized tensor: " + name);
             }
-            type = static_cast<ggml_type>(record.type);
-            // Embeddings are row lookups, never packed matrix products.
-            if (name.find("llm.layers.") == 0 && can_repack(ctx.backend, probe.get(), type, width, height)) {
+            type = file_type;
+            // Keep row lookups and HuBERT's grouped convolution in their
+            // original layout. The latter uses views into individual groups.
+            const bool whole_matrix = codec ? name != "higgs.encoder.semantic_model.encoder.pos_conv_embed.conv.weight"
+                                            : name.find("llm.layers.") == 0;
+            if (whole_matrix && can_repack(ctx.backend, probe.get(), type, width, height)) {
                 if (!model.ctx_packed) {
                     model.ctx_packed = ggml_init({ggml_tensor_overhead() * count, nullptr, true});
                     if (!model.ctx_packed) throw std::runtime_error("cannot initialize packed weights");

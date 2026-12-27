@@ -47,7 +47,7 @@ void higgs_codec::load_residuals(block & b, const weight_loader & load, const st
 }
 
 // Activations are [channels, time] in ggml order, so channel-wise parameters
-// broadcast directly over time. All operations use F32, including im2col.
+// broadcast directly over time. Matmul outputs and biases stay in F32.
 ggml_tensor * higgs_codec::ops::linear(ggml_tensor * x, const layer & l) const {
     auto * y = ggml_mul_mat(ctx, l.weight, x);
     return l.bias ? ggml_add(ctx, y, l.bias) : y;
@@ -61,9 +61,14 @@ ggml_tensor * higgs_codec::ops::snake(ggml_tensor * x, ggml_tensor * a) const {
 
 ggml_tensor * higgs_codec::ops::conv(ggml_tensor * x, const layer & l, int stride, int pad, int dilation) const {
     int64_t width = l.weight->ne[0] / x->ne[0];
-    auto * kernel = ggml_reshape_3d(ctx, l.weight, width, x->ne[0], l.weight->ne[1]);
+    // im2col needs only the kernel shape. A Q8_0 row cannot be reshaped
+    // into individual taps when the kernel is shorter than a block.
+    auto * kernel = ggml_is_quantized(l.weight->type)
+        ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, width, x->ne[0])
+        : ggml_reshape_3d(ctx, l.weight, width, x->ne[0], l.weight->ne[1]);
     auto * signal = ggml_cont(ctx, ggml_transpose(ctx, x));
-    auto * columns = ggml_im2col(ctx, kernel, signal, stride, 0, pad, 0, dilation, 0, false, GGML_TYPE_F32);
+    // F16 matmul can consume half precision columns without a staging copy.
+    auto * columns = ggml_im2col(ctx, kernel, signal, stride, 0, pad, 0, dilation, 0, false, kernel->type);
     return linear(columns, l);
 }
 

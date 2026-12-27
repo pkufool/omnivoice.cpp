@@ -66,9 +66,10 @@ OmniVoice/
 | `--codec PATH` | Read the two codec files from another local directory. |
 | `--ftype f16` / `1` | Default. Store transformer matrices in F16. The full model is about 1.83 GiB. |
 | `--ftype f32` / `0` | Store transformer matrices in F32 for precision comparisons. This uses more memory and may change generation. |
-| `--no-encoder` | Save about 618 MiB if you only need automatic voice selection or voice design. This model cannot clone a WAV reference. |
+| `--codec-ftype f32` / `f16` / `q8_0` | Select Higgs encoder and decoder precision independently of the transformer. Defaults to F32. |
+| `--no-encoder` | Omit the reference encoder (about 618 MiB at F32) for automatic voice selection or voice design. This model cannot clone a WAV reference. |
 
-The decoder is always included. Codec weights stay in F32 for all transformer formats. The `.bin` file is the model loaded with `-m`. The CLI accepts text and an optional reference WAV, and only writes WAV files.
+The decoder is always included. The `.bin` file is the model loaded with `-m`. The CLI accepts text and an optional reference WAV, and only writes WAV files.
 
 ### Integer quantization
 
@@ -88,7 +89,19 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 The converter locates the shared `ggml-base` library under the default `build` directory. For a custom build pass `--ggml-lib /path/to/libggml-base.so` (use `.dylib` on macOS). For a static runtime build, use a separate `-DBUILD_SHARED_LIBS=ON` build for conversion.
 
-Quantization covers the Qwen text embedding and layer projections. The audio embedding and prediction head stay in F16, and normalization parameters and the Higgs codec stay in F32. Matrices whose row width does not fit the block size fall back to F16. On supported CPUs ggml repacks the projection weights at load time for faster matrix multiplication. Other CPUs use the standard quantized kernels. Inference uses the same CLI options as a floating-point model.
+Integer `--ftype` values quantize the Qwen text embedding and layer projections. The audio embedding and prediction head stay in F16 and normalization parameters stay in F32. Matrices whose row width does not fit the block size fall back to F16. On supported CPUs ggml repacks eligible weights at load time for faster matrix multiplication. Other CPUs use the standard quantized kernels. Inference uses the same CLI options as a floating-point model.
+
+### Higgs codec precision
+
+For voice cloning, start with a **Q8_0 transformer and F16 Higgs**. This combination kept about 99% of the reference indices unchanged in the [codec comparison](#higgs-codec-comparison). To reduce the file size further, change `--codec-ftype` to `q8_0`. Use the default `f32` for exact comparisons with the original codec.
+
+```sh
+build/venv/bin/python models/convert-omnivoice-to-ggml.py \
+    --model k2-fsa/OmniVoice --ftype q8_0 --codec-ftype f16 \
+    --output models/omnivoice-q8_0-higgs-f16.bin
+```
+
+The converter reduces the precision of the decoder convolutions, HuBERT, the semantic encoder and the later acoustic encoder blocks. The acoustic input and first two blocks stay in F32 because rounding there can change many reference indices. The codebooks, their projections, the fusion layers, biases, normalization and Snake parameters also stay in F32. With `--no-encoder`, the setting applies only to the decoder. Rebuild the runtime before loading a reduced-precision codec.
 
 ## Generate speech
 
@@ -188,7 +201,7 @@ With 8 threads and 8 steps, plain synthesis finished just ahead of playback time
 
 ### Integer model comparison
 
-This separate run retested F16 alongside six quantized models on the same M4 Pro with 8 threads and 8 steps. The inputs, warm-up and median calculation were unchanged. Sizes include the full Higgs codec. Each RTF cell shows **inference / end-to-end**.
+This separate run retested F16 alongside six quantized models on the same M4 Pro with 8 threads and 8 steps. The inputs, warm-up and median calculation were unchanged. Sizes include the full F32 Higgs codec. Each RTF cell shows **inference / end-to-end**.
 
 | Format | File size (MiB) | Speech RTF | Cloning RTF |
 | --- | ---: | ---: | ---: |
@@ -201,6 +214,18 @@ This separate run retested F16 alongside six quantized models on the same M4 Pro
 | Q4_0 | 1056.5 | 0.36 / 0.45 | 0.77 / 0.86 |
 
 At the default 32 steps and 8 threads, Q8_0 achieved end-to-end RTFs of 1.26 for speech and 2.27 for cloning. Q4_0 measured 1.23 and 2.46 respectively. In the 8-step English speech sample, Q4_0 repeated “my” once. The Q8_0 sample read the sentence correctly. This was a small listening check. Test your own prompts and references, since quality and CPU kernel performance vary.
+
+### Higgs codec comparison
+
+This run held the transformer at Q8_0 and changed only `--codec-ftype`. It used the same M4 Pro, 8 threads, 8 steps, 3.60-second output and 4.16-second English reference. Times are medians of three runs after one warm-up. The encode and decode columns refer to the cloning run. Both RTF columns include process startup, model loading and WAV writing.
+
+| Higgs | Full model (MiB) | Encode (s) | Decode (s) | Speech RTF | Cloning RTF |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| F32 | 1340.5 | 0.797 | 0.272 | 0.457 | 0.877 |
+| F16 | 998.1 | 0.625 | 0.192 | 0.425 | 0.817 |
+| Q8_0 | 837.6 | 0.491 | 0.134 | 0.418 | 0.798 |
+
+On two 4.16-second references (English and Mandarin), F16 matched **98.9% and 99.2%** of the F32 encoder's 832 indices per clip. Q8_0 matched **93.6% and 96.4%**. To isolate the decoder, each model decoded the same F32 indices. Signal-to-noise ratios against raw F32 output were 55.6 and 55.4 dB for F16, and 35.2 and 34.0 dB for Q8_0. These checks measure numerical differences. Listen to your own references to judge speaker similarity and pronunciation.
 
 ### Reproduce the benchmark
 
