@@ -67,8 +67,9 @@ ggml_tensor * higgs_codec::ops::conv(ggml_tensor * x, const layer & l, int strid
         ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, width, x->ne[0])
         : ggml_reshape_3d(ctx, l.weight, width, x->ne[0], l.weight->ne[1]);
     auto * signal = ggml_cont(ctx, ggml_transpose(ctx, x));
-    // F16 matmul can consume half precision columns without a staging copy.
-    auto * columns = ggml_im2col(ctx, kernel, signal, stride, 0, pad, 0, dilation, 0, false, kernel->type);
+    // ggml's CPU matmul now consumes F32 activations even for F16 weights.
+    // Avoid narrowing the columns only to widen them into a second buffer.
+    auto * columns = ggml_im2col(ctx, kernel, signal, stride, 0, pad, 0, dilation, 0, false, GGML_TYPE_F32);
     return linear(columns, l);
 }
 

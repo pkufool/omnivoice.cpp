@@ -184,6 +184,17 @@ For a greedy comparison set both temperatures to zero. If a sentence sounds rush
 - **Inference RTF** in the CLI includes reference reading and encoding when used, text processing, transformer generation and waveform decoding. It excludes loading the model and writing the WAV.
 - **End-to-end RTF** from [scripts/benchmark.py](scripts/benchmark.py) times a fresh CLI process through exit, including startup, model loading, WAV writing and cleanup. It divides by the measured WAV duration. The reference clip never counts toward output duration.
 
+### ggml upgrade
+
+On the M4 Pro, upgrading to ggml v1.3.0 increased end-to-end latency by about 7% for speech and 3% for cloning. Both builds used the same Q8_0 transformer, F16 Higgs codec, 8 threads, 8 steps and 3.60-second output. We alternated builds and took the median of four runs per case after one warm-up.
+
+| ggml revision | Speech RTF | Cloning RTF |
+| --- | ---: | ---: |
+| 0.9.8 (`15547928`) | 0.4325 | 0.8435 |
+| 1.3.0 (`1b7fc2e9`) | 0.4641 | 0.8694 |
+
+The newer CPU backend uses F32 activations for F16 matrix products, so generated samples can differ. On v1.3.0 the F16 encoder matched 831 of 832 F32 indices for the English reference and all 832 for Mandarin. The earlier CPU, transformer and codec measurements below used ggml 0.9.8.
+
 ### CPU measurements
 
 Apple M4 Pro, 12 CPU cores, 24 GiB memory, macOS 26.7.3 arm64. Release build, 4 or 8 threads, full F16 transformer and F32 codec, guidance 2.0. Every case produced 3.60 seconds of English speech. Cloning used a 4.16-second synthetic reference. Each column reports the median of three runs after one discarded warm-up per case. The OS file cache was left enabled.
