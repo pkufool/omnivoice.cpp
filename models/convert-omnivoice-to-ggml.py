@@ -10,12 +10,11 @@ The output binary can be loaded by the omnivoice.cpp C++ inference engine.
 
 import argparse
 import json
-import os
 import struct
-import sys
+from pathlib import Path
 
 import numpy as np
-import torch
+from safetensors import safe_open
 
 OMNIVOICE_FILE_MAGIC = 0x6F6D6E69  # "omni"
 
@@ -46,155 +45,101 @@ def get_parser():
     return parser
 
 
+def write_string(output, value):
+    data = value.encode("utf-8")
+    output.write(struct.pack("<i", len(data)))
+    output.write(data)
+
+
+def write_tokenizer(output, tokenizer, n_vocab):
+    # Fast tokenizers store their merge ranks in tokenizer.json, not in a
+    # public Python 'merges' attribute. Added tokens also have explicit IDs.
+    model = tokenizer["model"]
+    if model["type"] != "BPE" or not model.get("merges"):
+        raise ValueError("Expected a Qwen byte-level BPE tokenizer with merge rules")
+    vocab = [""] * n_vocab
+    entries = list(model["vocab"].items())
+    entries.extend((t["content"], t["id"]) for t in tokenizer.get("added_tokens", []))
+    for token, index in entries:
+        if not 0 <= index < n_vocab or vocab[index] not in ("", token):
+            raise ValueError(f"Invalid tokenizer ID {index} for {token!r}")
+        vocab[index] = token
+    output.write(struct.pack("<i", n_vocab))
+    for token in vocab:
+        write_string(output, token)
+
+    merges = model["merges"]
+    output.write(struct.pack("<i", len(merges)))
+    for pair in merges:
+        left, right = pair.split(" ", 1) if isinstance(pair, str) else pair
+        write_string(output, left)
+        write_string(output, right)
+    print(f"Vocabulary size: {n_vocab}, BPE merges: {len(merges)}")
+
+
+def write_header(output, config, ftype):
+    llm = config["llm_config"]
+    rope = llm.get("rope_parameters") or {}
+    output.write(struct.pack(
+        "<I9i2fi",
+        OMNIVOICE_FILE_MAGIC,
+        llm["vocab_size"],
+        llm["hidden_size"],
+        llm["num_attention_heads"],
+        llm.get("num_key_value_heads", llm["num_attention_heads"]),
+        llm["num_hidden_layers"],
+        llm["intermediate_size"],
+        config["audio_vocab_size"],
+        config["audio_mask_id"],
+        config["num_audio_codebook"],
+        rope.get("rope_theta", llm.get("rope_theta", 1000000.0)),
+        llm.get("rms_norm_eps", 1e-6),
+        ftype,
+    ))
+
+
+def write_tensor(output, name, tensor, ftype):
+    if tensor.ndim not in (1, 2):
+        raise ValueError(f"Unexpected shape {tensor.shape} for {name}")
+    storage = ftype if tensor.ndim == 2 else 0
+    data = tensor.astype("<f2" if storage else "<f4", copy=False)
+    name_bytes = name.encode("utf-8")
+    output.write(struct.pack("<iii", data.ndim, len(name_bytes), storage))
+    output.write(struct.pack(f"<{data.ndim}i", *reversed(data.shape)))
+    output.write(name_bytes)
+    data.tofile(output)
+
+
 def main():
     args = get_parser().parse_args()
+    directory = Path(args.model)
+    if not directory.is_dir():
+        from huggingface_hub import snapshot_download
 
-    print(f"Loading OmniVoice model from '{args.model}'...")
+        directory = Path(snapshot_download(
+            args.model, allow_patterns=["config.json", "tokenizer.json", "model*.safetensors"]
+        ))
 
-    # Import OmniVoice
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "OmniVoice"))
-    from omnivoice.models.omnivoice import OmniVoice
+    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    tokenizer = json.loads((directory / "tokenizer.json").read_text(encoding="utf-8"))
+    weights = [directory / "model.safetensors"]
+    if not weights[0].is_file():
+        weights = sorted(directory.glob("model-*-of-*.safetensors"))
+    if not weights:
+        raise FileNotFoundError(f"No OmniVoice safetensors weights in {directory}")
 
-    # Load model in train mode to skip loading Higgs tokenizer
-    model = OmniVoice.from_pretrained(
-        args.model, train=True, torch_dtype=torch.float32
-    )
-    model.eval()
-
-    config = model.config
-    llm_config = config.llm_config
-
-    # Extract hyperparameters
-    hparams = {
-        "n_vocab": llm_config.vocab_size,
-        "hidden_size": llm_config.hidden_size,
-        "n_head": llm_config.num_attention_heads,
-        "n_kv_head": getattr(llm_config, "num_key_value_heads", llm_config.num_attention_heads),
-        "n_layer": llm_config.num_hidden_layers,
-        "intermediate_size": llm_config.intermediate_size,
-        "audio_vocab_size": config.audio_vocab_size,
-        "audio_mask_id": config.audio_mask_id,
-        "num_audio_codebook": config.num_audio_codebook,
-        "rope_theta": getattr(llm_config, "rope_theta", 1000000.0),
-        "rms_norm_eps": getattr(llm_config, "rms_norm_eps", 1e-6),
-        "ftype": args.ftype,
-    }
-
-    print("Model hyperparameters:")
-    for k, v in hparams.items():
-        print(f"  {k}: {v}")
-
-    # Load text tokenizer
-    from transformers import AutoTokenizer
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-
-    # Get vocabulary
-    vocab = tokenizer.get_vocab()
-    n_vocab = len(vocab)
-    # Sort by ID
-    sorted_vocab = sorted(vocab.items(), key=lambda x: x[1])
-
-    print(f"Vocabulary size: {n_vocab}")
-
-    # Get BPE merges
-    merges = []
-    if hasattr(tokenizer, "bpe_ranks"):
-        # tiktoken-style
-        merges_data = tokenizer.bpe_ranks
-        sorted_merges = sorted(merges_data.items(), key=lambda x: x[1])
-        for (a, b), _ in sorted_merges:
-            merges.append((a, b))
-    elif hasattr(tokenizer, "backend_tokenizer"):
-        # HuggingFace tokenizers
-        bt = tokenizer.backend_tokenizer
-        if hasattr(bt, "model") and hasattr(bt.model, "merges"):
-            for merge_str in bt.model.merges:
-                parts = merge_str.split(" ", 1)
-                if len(parts) == 2:
-                    merges.append((parts[0], parts[1]))
-
-    print(f"BPE merges: {len(merges)}")
-
-    # Write output file
-    fout = open(args.output, "wb")
-
-    # Magic
-    fout.write(struct.pack("I", OMNIVOICE_FILE_MAGIC))
-
-    # Hyperparameters
-    fout.write(struct.pack("i", hparams["n_vocab"]))
-    fout.write(struct.pack("i", hparams["hidden_size"]))
-    fout.write(struct.pack("i", hparams["n_head"]))
-    fout.write(struct.pack("i", hparams["n_kv_head"]))
-    fout.write(struct.pack("i", hparams["n_layer"]))
-    fout.write(struct.pack("i", hparams["intermediate_size"]))
-    fout.write(struct.pack("i", hparams["audio_vocab_size"]))
-    fout.write(struct.pack("i", hparams["audio_mask_id"]))
-    fout.write(struct.pack("i", hparams["num_audio_codebook"]))
-    fout.write(struct.pack("f", hparams["rope_theta"]))
-    fout.write(struct.pack("f", hparams["rms_norm_eps"]))
-    fout.write(struct.pack("i", hparams["ftype"]))
-
-    # Vocabulary
-    fout.write(struct.pack("i", n_vocab))
-    for token_str, token_id in sorted_vocab:
-        token_bytes = token_str.encode("utf-8")
-        fout.write(struct.pack("i", len(token_bytes)))
-        fout.write(token_bytes)
-
-    # BPE merges
-    fout.write(struct.pack("i", len(merges)))
-    for a, b in merges:
-        a_bytes = a.encode("utf-8") if isinstance(a, str) else a
-        b_bytes = b.encode("utf-8") if isinstance(b, str) else b
-        fout.write(struct.pack("i", len(a_bytes)))
-        fout.write(a_bytes)
-        fout.write(struct.pack("i", len(b_bytes)))
-        fout.write(b_bytes)
-
-    # Tensors
-    state_dict = model.state_dict()
-
-    print(f"\nWriting {len(state_dict)} tensors...")
-
-    for name, tensor in state_dict.items():
-        # Skip non-weight tensors
-        if "codebook_layer_offsets" in name:
-            continue
-
-        data = tensor.squeeze().numpy()
-
-        # Determine storage type
-        # ftype 0 -> all f32, ftype 1 -> 2d tensors as f16, 1d as f32
-        n_dims = len(data.shape)
-        ftype_tensor = 0  # f32
-
-        if args.ftype == 1 and n_dims >= 2:
-            data = data.astype(np.float16)
-            ftype_tensor = 1  # f16
-        else:
-            data = data.astype(np.float32)
-            ftype_tensor = 0
-
-        print(f"  {name}: {data.shape} -> {'f16' if ftype_tensor == 1 else 'f32'}")
-
-        # Write tensor header
-        name_bytes = name.encode("utf-8")
-        fout.write(struct.pack("iii", n_dims, len(name_bytes), ftype_tensor))
-
-        # Write dimensions (reversed order, matching ggml convention)
-        for i in range(n_dims):
-            fout.write(struct.pack("i", data.shape[n_dims - 1 - i]))
-
-        # Write name
-        fout.write(name_bytes)
-
-        # Write data
-        data.tofile(fout)
-
-    fout.close()
-    file_size = os.path.getsize(args.output)
-    print(f"\nDone! Output: {args.output} ({file_size / 1024 / 1024:.1f} MB)")
+    # Stream one tensor at a time without instantiating the Python model or codec.
+    output_path = Path(args.output)
+    with output_path.open("wb") as output:
+        write_header(output, config, args.ftype)
+        write_tokenizer(output, tokenizer, config["llm_config"]["vocab_size"])
+        for path in weights:
+            print(f"Converting {path.name}...")
+            with safe_open(path, framework="numpy") as checkpoint:
+                for name in checkpoint.keys():
+                    if name != "codebook_layer_offsets":
+                        write_tensor(output, name, checkpoint.get_tensor(name), args.ftype)
+    print(f"Done! Output: {output_path} ({output_path.stat().st_size / 1024**2:.1f} MB)")
 
 
 if __name__ == "__main__":

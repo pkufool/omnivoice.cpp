@@ -1,6 +1,8 @@
 #include "common.h"
 #include <cstdio>
-#include <cstring>
+#include <cerrno>
+#include <climits>
+#include <cmath>
 #include <cstdlib>
 
 void omnivoice_cli_params_print_usage(const char * prog) {
@@ -29,6 +31,22 @@ void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "\n");
 }
 
+static bool parse_int(const char * value, int & result) {
+    char * end;
+    errno = 0;
+    long n = std::strtol(value, &end, 10);
+    if (errno || end == value || *end || n <= 0 || n > INT_MAX) return false;
+    result = (int)n;
+    return true;
+}
+
+static bool parse_float(const char * value, float & result) {
+    char * end;
+    errno = 0;
+    result = std::strtof(value, &end);
+    return !errno && end != value && !*end && std::isfinite(result);
+}
+
 bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & params) {
     params.gen_params = omnivoice_default_params();
 
@@ -36,29 +54,43 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         std::string arg = argv[i];
 
         if (arg == "-h" || arg == "--help") {
-            omnivoice_cli_params_print_usage(argv[0]);
+            params.help = true;
+            return true;
+        }
+        auto & p = params.gen_params;
+        if (arg == "--no-denoise") {
+            p.denoise = false;
+            continue;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "error: missing value or unknown option: %s\n", arg.c_str());
             return false;
         }
-        else if (arg == "-m" || arg == "--model")       { params.model_path      = argv[++i]; }
-        else if (arg == "-t" || arg == "--text")         { params.text            = argv[++i]; }
-        else if (arg == "-o" || arg == "--output")       { params.output_path     = argv[++i]; }
-        else if (arg == "--ref-tokens")                  { params.ref_tokens_path = argv[++i]; }
-        else if (arg == "--ref-text")                    { params.ref_text        = argv[++i]; }
-        else if (arg == "--language")                    { params.language         = argv[++i]; }
-        else if (arg == "--instruct")                    { params.instruct        = argv[++i]; }
-        else if (arg == "--num-step")                    { params.gen_params.num_step             = std::atoi(argv[++i]); }
-        else if (arg == "--guidance-scale")              { params.gen_params.guidance_scale        = std::atof(argv[++i]); }
-        else if (arg == "--speed")                       { params.gen_params.speed                 = std::atof(argv[++i]); }
-        else if (arg == "--duration")                    { params.gen_params.duration              = std::atof(argv[++i]); }
-        else if (arg == "--t-shift")                     { params.gen_params.t_shift               = std::atof(argv[++i]); }
-        else if (arg == "--layer-penalty")               { params.gen_params.layer_penalty_factor  = std::atof(argv[++i]); }
-        else if (arg == "--pos-temp")                    { params.gen_params.position_temperature  = std::atof(argv[++i]); }
-        else if (arg == "--class-temp")                  { params.gen_params.class_temperature     = std::atof(argv[++i]); }
-        else if (arg == "--no-denoise")                  { params.gen_params.denoise               = false; }
-        else if (arg == "--threads")                     { params.gen_params.n_threads             = std::atoi(argv[++i]); }
+
+        const char * value = argv[++i];
+        bool valid = true;
+        if      (arg == "-m" || arg == "--model")  params.model_path = value;
+        else if (arg == "-t" || arg == "--text")   params.text = value;
+        else if (arg == "-o" || arg == "--output") params.output_path = value;
+        else if (arg == "--ref-tokens")     params.ref_tokens_path = value;
+        else if (arg == "--ref-text")       params.ref_text = value;
+        else if (arg == "--language")       params.language = value;
+        else if (arg == "--instruct")       params.instruct = value;
+        else if (arg == "--num-step")       valid = parse_int(value, p.num_step);
+        else if (arg == "--threads")        valid = parse_int(value, p.n_threads);
+        else if (arg == "--guidance-scale") valid = parse_float(value, p.guidance_scale);
+        else if (arg == "--layer-penalty")  valid = parse_float(value, p.layer_penalty_factor);
+        else if (arg == "--speed")          valid = parse_float(value, p.speed) && p.speed > 0;
+        else if (arg == "--duration")       valid = parse_float(value, p.duration) && p.duration >= 0;
+        else if (arg == "--t-shift")        valid = parse_float(value, p.t_shift) && p.t_shift > 0;
+        else if (arg == "--pos-temp")       valid = parse_float(value, p.position_temperature) && p.position_temperature >= 0;
+        else if (arg == "--class-temp")     valid = parse_float(value, p.class_temperature) && p.class_temperature >= 0;
         else {
             fprintf(stderr, "error: unknown argument: %s\n", arg.c_str());
-            omnivoice_cli_params_print_usage(argv[0]);
+            return false;
+        }
+        if (!valid) {
+            fprintf(stderr, "error: invalid value for %s: %s\n", arg.c_str(), value);
             return false;
         }
     }

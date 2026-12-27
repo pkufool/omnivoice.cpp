@@ -1,3 +1,8 @@
+# Local builds and generated model files
+/build*/
+/models/*.bin
+__pycache__/
+
 # Prerequisites
 *.d
 

@@ -12,13 +12,12 @@ Input format: binary file with [num_codebooks(int32), num_frames(int32), tokens(
 """
 
 import argparse
-import struct
-import sys
 import os
+import struct
 
 import numpy as np
+import soundfile as sf
 import torch
-import torchaudio
 
 
 def get_parser():
@@ -58,18 +57,17 @@ def main():
     # Load tokens
     print(f"Loading tokens from '{args.input}'...")
     with open(args.input, "rb") as f:
-        C, T = struct.unpack("ii", f.read(8))
-        tokens = np.fromfile(f, dtype=np.int32, count=C * T).reshape(C, T)
+        header = f.read(8)
+        if len(header) != 8:
+            raise ValueError("Truncated token header")
+        C, T = struct.unpack("<ii", header)
+        if C != 8 or T <= 0 or os.fstat(f.fileno()).st_size != 8 + 4 * C * T:
+            raise ValueError(f"Invalid token file for Higgs Audio V2: {C} codebooks, {T} frames")
+        tokens = np.fromfile(f, dtype="<i4", count=C * T).reshape(C, T)
+        if tokens.min() < 0 or tokens.max() >= 1024:
+            raise ValueError("Audio tokens must be in [0, 1023], with no remaining mask tokens")
 
     print(f"Tokens: {C} codebooks x {T} frames")
-
-    # Check for mask tokens (1024)
-    mask_count = np.sum(tokens == 1024)
-    if mask_count > 0:
-        print(f"WARNING: {mask_count} mask tokens found ({mask_count * 100.0 / (C * T):.1f}%). "
-              "Generation may have been incomplete.")
-        # Replace mask tokens with 0 for decoding
-        tokens[tokens == 1024] = 0
 
     # Load tokenizer
     print(f"Loading audio tokenizer from '{args.model}'...")
@@ -80,7 +78,7 @@ def main():
             tokenizer_path = args.model
     else:
         from huggingface_hub import snapshot_download
-        resolved_path = snapshot_download(args.model)
+        resolved_path = snapshot_download(args.model, allow_patterns=["audio_tokenizer/*"])
         tokenizer_path = os.path.join(resolved_path, "audio_tokenizer")
 
     from transformers import HiggsAudioV2TokenizerModel
@@ -89,13 +87,13 @@ def main():
 
     # Decode
     print("Decoding tokens to audio...")
-    codes_tensor = torch.from_numpy(tokens).unsqueeze(0).to(args.device)  # [1, C, T]
+    codes_tensor = torch.from_numpy(tokens).unsqueeze(0).to(args.device, dtype=torch.long)  # [1, C, T]
 
     with torch.no_grad():
         audio = tokenizer.decode(codes_tensor).audio_values[0]  # [1, samples]
 
     audio = audio.cpu()
-    sample_rate = 24000
+    sample_rate = tokenizer.config.sample_rate
 
     print(f"Audio: {audio.size(-1)} samples ({audio.size(-1) / sample_rate:.2f}s)")
 
@@ -105,7 +103,7 @@ def main():
         audio = audio / peak * 0.9
 
     # Save
-    torchaudio.save(args.output, audio, sample_rate)
+    sf.write(args.output, audio.numpy().T, sample_rate)
     print(f"Saved to '{args.output}'")
 
 

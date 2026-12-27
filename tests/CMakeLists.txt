@@ -1,0 +1,17 @@
+add_executable(omnivoice-test test-api.cpp)
+target_link_libraries(omnivoice-test PRIVATE omnivoice)
+add_test(NAME omnivoice-api COMMAND omnivoice-test)
+
+if (TARGET omnivoice-cli)
+    add_test(NAME cli-help COMMAND omnivoice-cli --help)
+    add_test(NAME cli-missing-value COMMAND omnivoice-cli --text)
+    add_test(NAME cli-invalid-number COMMAND omnivoice-cli --num-step 3oops)
+    set_tests_properties(cli-missing-value PROPERTIES PASS_REGULAR_EXPRESSION "missing value.*--text")
+    set_tests_properties(cli-invalid-number PROPERTIES PASS_REGULAR_EXPRESSION "invalid value for --num-step")
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if (Python3_Interpreter_FOUND)
+        add_test(NAME converter-cli COMMAND Python3::Interpreter
+            ${CMAKE_CURRENT_SOURCE_DIR}/test-conversion.py $<TARGET_FILE:omnivoice-cli>)
+        set_tests_properties(converter-cli PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endif()

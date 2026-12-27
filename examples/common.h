@@ -5,6 +5,7 @@
 #include <string>
 
 struct omnivoice_cli_params {
+    bool help = false;
     std::string model_path;
     std::string text;
     std::string output_path;

@@ -27,7 +27,7 @@ struct omnivoice_params {
     float position_temperature;  // gumbel temperature for position selection (default 5.0)
     float class_temperature;     // token sampling temperature, 0 = greedy (default 0.0)
     float speed;                 // speed factor (default 1.0)
-    float duration;              // fixed duration in seconds, 0 = auto-estimate (default 0)
+    float duration;              // fixed seconds at 25 frames/s, 0 = auto-estimate
     bool  denoise;               // prepend <|denoise|> token (default true)
     int   n_threads;             // number of threads (default 4)
 };
@@ -45,7 +45,7 @@ void omnivoice_free(struct omnivoice_context * ctx);
 // Tokenization
 // ---------------------------------------------------------------------------
 
-// Tokenize text to token IDs. Returns number of tokens written.
+// Returns the number of IDs written (at most n_max_tokens), or -1 on error.
 int omnivoice_tokenize(
     struct omnivoice_context * ctx,
     const char * text,
@@ -58,7 +58,8 @@ int omnivoice_tokenize(
 
 // Load pre-extracted reference audio tokens from binary file.
 // Format: [num_codebooks(int32), num_frames(int32), tokens(int32 * C * T)]
-// Returns 0 on success.
+// Returns 0 on success. Free *tokens with omnivoice_free_ref_tokens.
+// On failure valid output arguments are set to NULL and zero.
 int omnivoice_load_ref_tokens(
     const char * path,
     int32_t ** tokens,     // output: allocated array [C * T]
@@ -78,8 +79,10 @@ int omnivoice_save_tokens(
 // Generation
 // ---------------------------------------------------------------------------
 
-// Generate audio tokens from text.
-// Returns 0 on success. Output tokens are written to *out_tokens (caller must free with omnivoice_free_ref_tokens).
+// Generate audio tokens from text. Pass zero reference dimensions when
+// ref_tokens is NULL. Otherwise use the model's codebook count and omit masks.
+// Returns 0 on success. Free *out_tokens with omnivoice_free_ref_tokens.
+// On failure valid output arguments are set to NULL and zero.
 int omnivoice_generate(
     struct omnivoice_context * ctx,
     const char * text,

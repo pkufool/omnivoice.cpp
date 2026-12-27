@@ -16,6 +16,11 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
+    if (params.help) {
+        omnivoice_cli_params_print_usage(argv[0]);
+        return 0;
+    }
+
     fprintf(stderr, "omnivoice-cli: %s\n", omnivoice_print_system_info());
 
     // Load model

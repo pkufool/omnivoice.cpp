@@ -1,9 +1,9 @@
 # omnivoice.cpp
 
-High-performance C/C++ inference for [OmniVoice](https://github.com/k2-fsa/OmniVoice) multilingual text-to-speech with voice cloning:
+C/C++ inference for [OmniVoice](https://github.com/k2-fsa/OmniVoice) multilingual text-to-speech with voice cloning.
 
 - Plain C/C++ implementation based on [ggml](https://github.com/ggml-org/ggml)
-- No runtime dependencies on Python or PyTorch
+- No Python or PyTorch dependency for text-to-token inference
 - Mixed F16 / F32 precision
 - Iterative masked decoding with Classifier-Free Guidance
 - Support for CPU inference (GPU backends coming soon)
@@ -11,50 +11,60 @@ High-performance C/C++ inference for [OmniVoice](https://github.com/k2-fsa/OmniV
 
 ## Overview
 
-OmniVoice is a pure-transformer TTS model built on Qwen3-0.6B. It supports:
+OmniVoice is a transformer TTS model built on Qwen3-0.6B.
 
 - **Voice cloning** — clone a speaker's voice from a short reference audio clip
 - **Voice design** — describe the desired voice style with a text instruction
 - **Auto voice** — let the model pick a voice automatically
 - **Multilingual** — supports 600+ languages
 
-The model uses **iterative masked decoding**: rather than generating tokens one by one, it starts with fully masked audio tokens and progressively unmasks the most confident ones over 32 steps. A [Higgs Audio V2](https://huggingface.co/eustlb/higgs-audio-v2-tokenizer) neural codec tokenizer handles conversion between audio waveforms and discrete tokens.
+The model uses **iterative masked decoding**. It starts with fully masked audio tokens and progressively unmasks the most confident ones over 32 steps by default. A [Higgs Audio V2](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer) neural codec tokenizer handles conversion between audio waveforms and discrete tokens.
 
-The entire model implementation is contained in [omnivoice.h](include/omnivoice.h) and [omnivoice.cpp](src/omnivoice.cpp).
+The [C API](include/omnivoice.h) exposes [CPU inference](src/omnivoice.cpp) and a [Qwen byte-level BPE tokenizer](src/tokenizer.cpp). The CLI writes audio tokens. The Python helpers convert between tokens and WAV files.
 
 ## Quick Start
 
 ### Build
 
+Install CMake, a C++17 compiler, and the ICU development libraries for Unicode normalization and tokenization. On macOS use `brew install cmake icu4c`. On Debian or Ubuntu use `sudo apt install cmake g++ libicu-dev`.
+
 ```bash
-git clone https://github.com/example/omnivoice.cpp.git
+git clone https://github.com/pkufool/omnivoice.cpp.git
 cd omnivoice.cpp
 
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
-The CLI binary will be at `build/bin/omnivoice-cli`.
+The CLI binary will be at `build/bin/omnivoice-cli`. The tests use a tiny generated model and run offline. The converter test runs when Python, NumPy, and safetensors are available.
 
 ### Convert Model
 
-Convert the OmniVoice PyTorch model to ggml format:
+The converter reads the OmniVoice safetensors checkpoint and its `tokenizer.json`. You can supply a Hugging Face model ID or a local directory. Reconvert older binaries if the loader reports missing BPE merges.
 
 ```bash
-pip install torch transformers huggingface_hub
+python -m pip install numpy safetensors huggingface_hub
 
 python models/convert-omnivoice-to-ggml.py \
     --model k2-fsa/OmniVoice \
     --output models/omnivoice-model.bin
 ```
 
-Options:
-- `--ftype 0` for float32 weights (larger, slightly more accurate)
-- `--ftype 1` for float16 weights (default, smaller)
+- `--ftype 0` for float32 weights. Use this for comparisons with the PyTorch float32 model.
+- `--ftype 1` for float16 weights (default). Reduced precision saves memory and can change which tokens are selected.
 
 ### Generate Speech
 
-**Auto voice** (simplest — no reference audio needed):
+Install the Python dependencies for WAV decoding and reference audio extraction once. Python 3.12, PyTorch 2.8, and Transformers 5.3 are a tested combination.
+
+```bash
+python -m pip install torch torchaudio "transformers>=5.3" soundfile
+```
+
+The [Higgs codec](https://huggingface.co/k2-fsa/OmniVoice/blob/main/audio_tokenizer/config.json) uses 25 frames per second at 24 kHz. For a fixed duration, use `--duration` in seconds. Otherwise, the model estimates duration from text, reference audio length, and `--speed`.
+
+**Auto voice** requires only the target text.
 
 ```bash
 ./build/bin/omnivoice-cli \
@@ -64,11 +74,10 @@ Options:
     -o output.bin
 ```
 
-**Voice cloning** (clone a speaker from reference audio):
+**Voice cloning** uses reference audio and its transcript.
 
 ```bash
 # Step 1: Extract reference audio tokens
-pip install torchaudio
 python scripts/extract-ref-tokens.py --audio ref.wav --output ref.bin
 
 # Step 2: Generate with voice cloning
@@ -81,24 +90,26 @@ python scripts/extract-ref-tokens.py --audio ref.wav --output ref.bin
     -o output.bin
 ```
 
-**Voice design** (describe the voice style):
+**Voice design** takes a description of the desired voice.
 
 ```bash
 ./build/bin/omnivoice-cli \
     -m models/omnivoice-model.bin \
     -t "Hello, this is a test of voice design." \
-    --instruct "young female, warm and friendly tone" \
+    --instruct "female, low pitch, british accent" \
     --language en \
     -o output.bin
 ```
 
 ### Decode to Audio
 
-The CLI outputs a binary token file. Decode it to WAV using the Python helper:
+Decode the binary token file to a WAV file. Both Python helpers also accept `--model /path/to/OmniVoice` for a local checkpoint containing the `audio_tokenizer/` directory.
 
 ```bash
 python scripts/decode-audio-tokens.py --input output.bin --output output.wav
 ```
+
+For deterministic comparisons with greedy decoding, set both `--pos-temp 0` and `--class-temp 0`. A positive class temperature samples from the top 10% of token scores in each codebook.
 
 ## Full CLI Usage
 
@@ -135,13 +146,15 @@ omnivoice.cpp/
 ├── include/
 │   └── omnivoice.h                      # Public C API
 ├── src/
-│   └── omnivoice.cpp                    # Core: model loading, graph, inference
+│   ├── omnivoice.cpp                    # Model loading, graph, inference
+│   └── tokenizer.h / tokenizer.cpp       # Unicode BPE and duration estimation
+├── tests/                               # Offline API and CLI tests
 ├── examples/
 │   ├── common.h / common.cpp            # CLI argument parsing
 │   └── cli/
 │       └── cli.cpp                      # omnivoice-cli binary
 ├── models/
-│   └── convert-omnivoice-to-ggml.py     # PyTorch -> ggml conversion
+│   └── convert-omnivoice-to-ggml.py     # Safetensors -> ggml conversion
 └── scripts/
     ├── extract-ref-tokens.py            # Higgs encode: WAV -> token file
     └── decode-audio-tokens.py           # Higgs decode: token file -> WAV
@@ -151,7 +164,7 @@ omnivoice.cpp/
 
 ### Architecture
 
-OmniVoice wraps a Qwen3-0.6B transformer with audio-specific layers:
+OmniVoice wraps a Qwen3-0.6B transformer with audio-specific layers. Its [model configuration](https://huggingface.co/k2-fsa/OmniVoice/blob/main/config.json) uses 16 query heads of width 128 and a hidden size of 1024.
 
 | Component | Description |
 | --- | --- |
@@ -188,7 +201,7 @@ Text + Ref Audio
 
 ### Token File Format
 
-The binary token file used for input (reference tokens) and output:
+The input and output token files use little-endian 32-bit integers. Token IDs range from 0 to 1023. Each codebook stores all its frames contiguously.
 
 ```
 [num_codebooks : int32]    # 8
@@ -198,7 +211,7 @@ The binary token file used for input (reference tokens) and output:
 
 ### ggml Model Format
 
-The ggml binary model file contains:
+The model file uses the following layout. The loader reads the attention head dimension from the query normalization weights.
 
 ```
 [magic      : uint32]     # 0x6f6d6e69 ("omni")
@@ -218,8 +231,8 @@ The ggml binary model file contains:
 - [OmniVoice](https://github.com/k2-fsa/OmniVoice) — the original PyTorch model by Xiaomi / k2-fsa
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) — architecture reference for ggml-based inference
 - [ggml](https://github.com/ggml-org/ggml) — the tensor computation library powering the inference
-- [Higgs Audio V2 Tokenizer](https://huggingface.co/eustlb/higgs-audio-v2-tokenizer) — neural audio codec
+- [Higgs Audio V2 Tokenizer](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer) — neural audio codec
 
 ## License
 
-MIT
+[Apache License 2.0](LICENSE)
