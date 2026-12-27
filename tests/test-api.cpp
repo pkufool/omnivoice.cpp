@@ -89,6 +89,15 @@ int main() {
 
     auto * ctx = omnivoice_init_from_file(model_path, 2);
     CHECK(ctx && omnivoice_get_sample_rate(ctx) == 24000);
+    CHECK(!omnivoice_has_decoder(ctx));
+    float * samples = nullptr;
+    int n_samples = -1;
+    int32_t codes[8] = {};
+    CHECK(omnivoice_decode_audio(ctx, codes, 8, 1, &samples, &n_samples) != 0);
+    CHECK(!samples && n_samples == 0);
+    omnivoice_free_audio(samples);
+    float invalid[] = {NAN};
+    CHECK(omnivoice_save_wav(token_path, invalid, 1) != 0);
     int32_t ids[10];
     CHECK(omnivoice_tokenize(ctx, "<|text_start|>hi hi" "e\xcc\x81", ids, 10) == 4);
     CHECK(ids[0] == 17 && ids[1] == 7 && ids[2] == 8 && ids[3] == 11);

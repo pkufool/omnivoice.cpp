@@ -4,6 +4,7 @@
 // Inference: Iterative masked decoding with Classifier-Free Guidance
 
 #include "omnivoice.h"
+#include "higgs.h"
 #include "tokenizer.h"
 #include "ggml-cpp.h"
 
@@ -79,6 +80,7 @@ struct omnivoice_layer {
 
 struct omnivoice_model {
     omnivoice_hparams hparams;
+    std::unique_ptr<higgs_decoder> decoder;
 
     // text embeddings
     struct ggml_tensor * tok_embd = nullptr;    // [hidden_size, n_vocab]
@@ -237,23 +239,39 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
     hp.head_dim = lookup("llm.layers.0.self_attn.q_norm.weight").width;
     if (hp.head_dim > 1024 || hp.head_dim % 2 != 0) throw std::runtime_error("invalid head dimension");
 
-    const size_t count = 4 + hp.n_layer * 11;
+    const size_t count = records.size();
     model.ctx_w = ggml_init({ggml_tensor_overhead() * count, nullptr, true});
     if (!model.ctx_w) throw std::runtime_error("failed to initialize weight context");
 
     std::vector<std::pair<ggml_tensor *, tensor_record>> weights;
-    auto weight = [&](const std::string & name, int width, int height = 0) {
+    auto weight = [&](const std::string & name, int width, int height = 0, bool codec = false) {
         const auto & record = lookup(name);
         if (record.dims != (height ? 2 : 1) || record.width != width ||
                 record.height != std::max(1, height)) {
             throw std::runtime_error("shape mismatch: " + name);
         }
-        ggml_type type = hp.ftype && height ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        ggml_type type = hp.ftype && height && !codec ? GGML_TYPE_F16 : GGML_TYPE_F32;
         auto * tensor = ggml_new_tensor_2d(model.ctx_w, type, width, record.height);
         ggml_set_name(tensor, name.c_str());
         weights.emplace_back(tensor, record);
         return tensor;
     };
+
+    // A legacy token-only model has no higgs.* records. If any are present,
+    // validate the whole decoder before allocating or running either graph.
+    auto codec = records.lower_bound("higgs.");
+    if (codec != records.end() && codec->first.compare(0, 6, "higgs.") == 0) {
+        if (hp.num_audio_codebook != higgs_decoder::codebooks ||
+                hp.audio_vocab_size != higgs_decoder::vocabulary + 1 ||
+                hp.audio_mask_id != higgs_decoder::vocabulary) {
+            throw std::runtime_error("incompatible Higgs audio vocabulary");
+        }
+        auto load = [&](const std::string & name, int width, int height) {
+            return weight(name, width, height, true);
+        };
+        int channels = lookup("higgs.acoustic_decoder.conv1.bias").width;
+        model.decoder = std::make_unique<higgs_decoder>(load, channels);
+    }
 
     const int h = hp.hidden_size;
     const int q = hp.n_head * hp.head_dim;
@@ -541,7 +559,7 @@ struct omnivoice_params omnivoice_default_params(void) {
 }
 
 static constexpr int max_sequence = 40960; // Qwen3 max_position_embeddings
-static constexpr int frames_per_second = 24000 / 960; // Higgs Audio V2
+static constexpr int frames_per_second = higgs_decoder::sample_rate / higgs_decoder::hop;
 
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads) {
     if (!path_model || n_threads < 1 || n_threads > GGML_MAX_N_THREADS) return nullptr;
@@ -688,8 +706,42 @@ int omnivoice_generate(
     }
 }
 
+bool omnivoice_has_decoder(const struct omnivoice_context * ctx) {
+    return ctx && ctx->model.decoder;
+}
+
+int omnivoice_decode_audio(struct omnivoice_context * ctx, const int32_t * tokens,
+        int n_codebooks, int n_frames, float ** out_samples, int * out_n_samples) {
+    if (!out_samples || !out_n_samples) return -1;
+    *out_samples = nullptr;
+    *out_n_samples = 0;
+    if (!omnivoice_has_decoder(ctx) || !tokens || n_codebooks != higgs_decoder::codebooks ||
+            !valid_shape(n_codebooks, n_frames)) return -1;
+    for (int i = 0; i < n_codebooks * n_frames; ++i) {
+        if (tokens[i] < 0 || tokens[i] >= higgs_decoder::vocabulary) return -1;
+    }
+    try {
+        int n = n_frames * higgs_decoder::hop;
+        auto pcm = std::make_unique<float[]>(n);
+        ctx->model.decoder->decode(ctx->backend, tokens, n_frames, pcm.get());
+        for (int i = 0; i < n; ++i) {
+            if (!std::isfinite(pcm[i])) throw std::runtime_error("non-finite decoded audio");
+        }
+        *out_samples = pcm.release();
+        *out_n_samples = n;
+        return 0;
+    } catch (const std::exception & e) {
+        fprintf(stderr, "omnivoice: audio decoding failed: %s\n", e.what());
+        return -1;
+    }
+}
+
+void omnivoice_free_audio(float * samples) {
+    delete[] samples;
+}
+
 int omnivoice_get_sample_rate(struct omnivoice_context *) {
-    return 24000;
+    return higgs_decoder::sample_rate;
 }
 
 const char * omnivoice_print_system_info(void) {

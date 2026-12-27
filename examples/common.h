@@ -6,8 +6,10 @@
 
 struct omnivoice_cli_params {
     bool help = false;
+    bool output_wav = false;
     std::string model_path;
     std::string text;
+    std::string decode_path;
     std::string output_path;
     std::string ref_tokens_path;
     std::string ref_text;

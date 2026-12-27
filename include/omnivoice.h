@@ -98,6 +98,28 @@ int omnivoice_generate(
     int * out_n_frames);             // output
 
 // ---------------------------------------------------------------------------
+// Higgs Audio V2 decoder
+// ---------------------------------------------------------------------------
+
+// Older token-only models do not contain the decoder weights.
+bool omnivoice_has_decoder(const struct omnivoice_context * ctx);
+
+// Decode codebook-major [8, T] tokens to raw mono float samples at 24 kHz.
+// Returns 0 on success. Free the 960*T samples with omnivoice_free_audio.
+int omnivoice_decode_audio(
+    struct omnivoice_context * ctx,
+    const int32_t * tokens,
+    int n_codebooks,
+    int n_frames,
+    float ** out_samples,
+    int * out_n_samples);
+
+void omnivoice_free_audio(float * samples);
+
+// Save mono samples as 24 kHz PCM16 WAV, peak-normalized like the Python helper.
+int omnivoice_save_wav(const char * path, const float * samples, int n_samples);
+
+// ---------------------------------------------------------------------------
 // Utility
 // ---------------------------------------------------------------------------
 

@@ -1,9 +1,11 @@
 #include "common.h"
 #include <cstdio>
 #include <cerrno>
+#include <cctype>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 
 void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "\n");
@@ -12,8 +14,9 @@ void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "options:\n");
     fprintf(stderr, "  -h,  --help              show this help message\n");
     fprintf(stderr, "  -m,  --model PATH        path to ggml model file (required)\n");
-    fprintf(stderr, "  -t,  --text TEXT         text to synthesize (required)\n");
-    fprintf(stderr, "  -o,  --output PATH       output token file path (required)\n");
+    fprintf(stderr, "  -t,  --text TEXT         text to synthesize\n");
+    fprintf(stderr, "       --decode-tokens PATH  decode an existing token file instead of using --text\n");
+    fprintf(stderr, "  -o,  --output PATH       .wav for 24 kHz mono audio or .bin for tokens (required)\n");
     fprintf(stderr, "       --ref-tokens PATH   pre-extracted reference audio tokens\n");
     fprintf(stderr, "       --ref-text TEXT      reference text for voice cloning\n");
     fprintf(stderr, "       --language LANG      language code (e.g., en, zh)\n");
@@ -72,6 +75,7 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         if      (arg == "-m" || arg == "--model")  params.model_path = value;
         else if (arg == "-t" || arg == "--text")   params.text = value;
         else if (arg == "-o" || arg == "--output") params.output_path = value;
+        else if (arg == "--decode-tokens")  params.decode_path = value;
         else if (arg == "--ref-tokens")     params.ref_tokens_path = value;
         else if (arg == "--ref-text")       params.ref_text = value;
         else if (arg == "--language")       params.language = value;
@@ -99,12 +103,30 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         fprintf(stderr, "error: --model is required\n");
         return false;
     }
-    if (params.text.empty()) {
-        fprintf(stderr, "error: --text is required\n");
+    if (params.text.empty() == params.decode_path.empty()) {
+        fprintf(stderr, "error: provide exactly one of --text or --decode-tokens\n");
         return false;
     }
     if (params.output_path.empty()) {
         fprintf(stderr, "error: --output is required\n");
+        return false;
+    }
+    if (params.output_path.size() >= 4) {
+        auto suffix = params.output_path.substr(params.output_path.size() - 4);
+        for (char & ch : suffix) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        params.output_wav = suffix == ".wav";
+    }
+    if (!params.decode_path.empty() && !params.output_wav) {
+        fprintf(stderr, "error: --decode-tokens requires a .wav output\n");
+        return false;
+    }
+    auto same_file = [&](const std::string & input) {
+        std::error_code ec;
+        return !input.empty() && (input == params.output_path ||
+                std::filesystem::equivalent(input, params.output_path, ec));
+    };
+    if (same_file(params.model_path) || same_file(params.decode_path) || same_file(params.ref_tokens_path)) {
+        fprintf(stderr, "error: output must differ from input files\n");
         return false;
     }
 

@@ -1,103 +1,81 @@
-// omnivoice-cli: Command-line tool for OmniVoice text-to-speech inference
-//
-// Usage:
-//   omnivoice-cli -m model.bin -t "Hello world" -o output.bin
-//   omnivoice-cli -m model.bin -t "Hello" --ref-tokens ref.bin --ref-text "Hi" -o out.bin
+// omnivoice-cli -m model.bin -t "Hello world" -o output.wav
+// omnivoice-cli -m model.bin --decode-tokens tokens.bin -o output.wav
 
 #include "common.h"
 #include "omnivoice.h"
 
 #include <cstdio>
-#include <cstdlib>
+#include <memory>
+
+static int generate(omnivoice_context * ctx, const omnivoice_cli_params & params,
+        int32_t ** tokens, int * codebooks, int * frames) {
+    int32_t * ref = nullptr;
+    int ref_codebooks = 0;
+    int ref_frames = 0;
+    if (!params.ref_tokens_path.empty() &&
+            omnivoice_load_ref_tokens(params.ref_tokens_path.c_str(), &ref, &ref_codebooks, &ref_frames) != 0) {
+        fprintf(stderr, "Failed to read reference tokens from '%s'\n", params.ref_tokens_path.c_str());
+        return -1;
+    }
+    fprintf(stderr, "Generating speech for: \"%s\"\n", params.text.c_str());
+    int result = omnivoice_generate(ctx, params.text.c_str(), params.language.c_str(),
+            params.ref_text.c_str(), ref, ref_codebooks, ref_frames, params.instruct.c_str(),
+            params.gen_params, tokens, codebooks, frames);
+    omnivoice_free_ref_tokens(ref);
+    return result;
+}
 
 int main(int argc, char ** argv) {
     omnivoice_cli_params params;
-    if (!omnivoice_cli_params_parse(argc, argv, params)) {
-        return 1;
-    }
-
+    if (!omnivoice_cli_params_parse(argc, argv, params)) return 1;
     if (params.help) {
         omnivoice_cli_params_print_usage(argv[0]);
         return 0;
     }
 
     fprintf(stderr, "omnivoice-cli: %s\n", omnivoice_print_system_info());
-
-    // Load model
-    fprintf(stderr, "Loading model from '%s'...\n", params.model_path.c_str());
-    struct omnivoice_context * ctx = omnivoice_init_from_file(
-        params.model_path.c_str(),
-        params.gen_params.n_threads);
-
-    if (!ctx) {
-        fprintf(stderr, "Failed to load model\n");
+    std::unique_ptr<omnivoice_context, decltype(&omnivoice_free)> ctx(
+        omnivoice_init_from_file(params.model_path.c_str(), params.gen_params.n_threads), omnivoice_free);
+    if (!ctx) return 1;
+    if (params.output_wav && !omnivoice_has_decoder(ctx.get())) {
+        fprintf(stderr, "Model has no Higgs decoder. Reconvert with the audio_tokenizer directory "
+                        "or use a .bin output for tokens.\n");
         return 1;
     }
 
-    // Load reference audio tokens if provided
-    int32_t * ref_tokens = nullptr;
-    int ref_n_codebooks = 0;
-    int ref_n_frames = 0;
-
-    if (!params.ref_tokens_path.empty()) {
-        fprintf(stderr, "Loading reference tokens from '%s'...\n", params.ref_tokens_path.c_str());
-        if (omnivoice_load_ref_tokens(params.ref_tokens_path.c_str(),
-                &ref_tokens, &ref_n_codebooks, &ref_n_frames) != 0) {
-            fprintf(stderr, "Failed to load reference tokens\n");
-            omnivoice_free(ctx);
+    int32_t * data = nullptr;
+    int codebooks = 0;
+    int frames = 0;
+    if (params.decode_path.empty()) {
+        if (generate(ctx.get(), params, &data, &codebooks, &frames) != 0) {
+            fprintf(stderr, "Speech generation failed\n");
             return 1;
         }
-        fprintf(stderr, "  ref tokens: %d codebooks x %d frames\n", ref_n_codebooks, ref_n_frames);
-    }
-
-    // Generate
-    fprintf(stderr, "Generating speech for: \"%s\"\n", params.text.c_str());
-
-    int32_t * out_tokens = nullptr;
-    int out_n_codebooks = 0;
-    int out_n_frames = 0;
-
-    int ret = omnivoice_generate(
-        ctx,
-        params.text.c_str(),
-        params.language.empty() ? nullptr : params.language.c_str(),
-        params.ref_text.empty() ? nullptr : params.ref_text.c_str(),
-        ref_tokens,
-        ref_n_codebooks,
-        ref_n_frames,
-        params.instruct.empty() ? nullptr : params.instruct.c_str(),
-        params.gen_params,
-        &out_tokens,
-        &out_n_codebooks,
-        &out_n_frames);
-
-    if (ret != 0) {
-        fprintf(stderr, "Generation failed (error %d)\n", ret);
-        omnivoice_free_ref_tokens(ref_tokens);
-        omnivoice_free(ctx);
+    } else if (omnivoice_load_ref_tokens(params.decode_path.c_str(), &data, &codebooks, &frames) != 0) {
+        fprintf(stderr, "Failed to read audio tokens from '%s'\n", params.decode_path.c_str());
         return 1;
     }
-
-    fprintf(stderr, "Generated %d codebooks x %d frames\n", out_n_codebooks, out_n_frames);
-
-    // Save output tokens
-    fprintf(stderr, "Saving tokens to '%s'...\n", params.output_path.c_str());
-    if (omnivoice_save_tokens(params.output_path.c_str(), out_tokens, out_n_codebooks, out_n_frames) != 0) {
-        fprintf(stderr, "Failed to save output tokens\n");
-        omnivoice_free_ref_tokens(out_tokens);
-        omnivoice_free_ref_tokens(ref_tokens);
-        omnivoice_free(ctx);
+    std::unique_ptr<int32_t, decltype(&omnivoice_free_ref_tokens)> tokens(data, omnivoice_free_ref_tokens);
+    fprintf(stderr, "Audio tokens: %d codebooks x %d frames\n", codebooks, frames);
+    const char * path = params.output_path.c_str();
+    int result;
+    if (params.output_wav) {
+        float * samples = nullptr;
+        int count = 0;
+        if (omnivoice_decode_audio(ctx.get(), tokens.get(), codebooks, frames, &samples, &count) != 0) {
+            fprintf(stderr, "Failed to decode audio. Expected 8 codebooks with IDs in [0, 1023].\n");
+            return 1;
+        }
+        fprintf(stderr, "Decoded %d samples at %d Hz\n", count, omnivoice_get_sample_rate(ctx.get()));
+        result = omnivoice_save_wav(path, samples, count);
+        omnivoice_free_audio(samples);
+    } else {
+        result = omnivoice_save_tokens(path, tokens.get(), codebooks, frames);
+    }
+    if (result != 0) {
+        fprintf(stderr, "Failed to write '%s'\n", path);
         return 1;
     }
-
-    fprintf(stderr, "\nDone! To decode to audio, run:\n");
-    fprintf(stderr, "  python scripts/decode-audio-tokens.py --input %s --output output.wav\n",
-        params.output_path.c_str());
-
-    // Cleanup
-    omnivoice_free_ref_tokens(out_tokens);
-    omnivoice_free_ref_tokens(ref_tokens);
-    omnivoice_free(ctx);
-
+    fprintf(stderr, "Saved '%s'\n", path);
     return 0;
 }

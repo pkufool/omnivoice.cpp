@@ -3,7 +3,7 @@
 C/C++ inference for [OmniVoice](https://github.com/k2-fsa/OmniVoice) multilingual text-to-speech with voice cloning.
 
 - Plain C/C++ implementation based on [ggml](https://github.com/ggml-org/ggml)
-- No Python or PyTorch dependency for text-to-token inference
+- Native text-to-WAV inference with no Python or PyTorch runtime dependency
 - Mixed F16 / F32 precision
 - Iterative masked decoding with Classifier-Free Guidance
 - Support for CPU inference (GPU backends coming soon)
@@ -20,7 +20,7 @@ OmniVoice is a transformer TTS model built on Qwen3-0.6B.
 
 The model uses **iterative masked decoding**. It starts with fully masked audio tokens and progressively unmasks the most confident ones over 32 steps by default. A [Higgs Audio V2](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer) neural codec tokenizer handles conversion between audio waveforms and discrete tokens.
 
-The [C API](include/omnivoice.h) exposes [CPU inference](src/omnivoice.cpp) and a [Qwen byte-level BPE tokenizer](src/tokenizer.cpp). The CLI writes audio tokens. The Python helpers convert between tokens and WAV files.
+The [C API](include/omnivoice.h) exposes [CPU inference](src/omnivoice.cpp) and a [Qwen byte-level BPE tokenizer](src/tokenizer.cpp). The [Higgs decoder](src/higgs.cpp) converts generated tokens into a waveform on the CPU. The CLI writes 24 kHz mono PCM16 WAV files or saves the tokens for later use.
 
 ## Quick Start
 
@@ -41,7 +41,7 @@ The CLI binary will be at `build/bin/omnivoice-cli`. The tests use a tiny genera
 
 ### Convert Model
 
-The converter reads the OmniVoice safetensors checkpoint and its `tokenizer.json`. You can supply a Hugging Face model ID or a local directory. Reconvert older binaries if the loader reports missing BPE merges.
+Run the converter once with a Hugging Face model ID or a local directory. It packages the transformer, text tokenizer and Higgs decoder in one binary. For local conversion, keep `audio_tokenizer/config.json` and `audio_tokenizer/model.safetensors` under the checkpoint directory, or pass `--codec /path/to/audio_tokenizer`. Reconvert older token-only binaries to enable WAV output.
 
 ```bash
 python -m pip install numpy safetensors huggingface_hub
@@ -51,16 +51,13 @@ python models/convert-omnivoice-to-ggml.py \
     --output models/omnivoice-model.bin
 ```
 
-- `--ftype 0` for float32 weights. Use this for comparisons with the PyTorch float32 model.
-- `--ftype 1` for float16 weights (default). Reduced precision saves memory and can change which tokens are selected.
+- `--ftype 0` for float32 transformer weights. Use this for comparisons with the PyTorch float32 model.
+- `--ftype 1` for float16 transformer weights (default). Reduced precision saves memory and can change which tokens are selected.
+- `--no-codec` for a smaller, token-only model. Local checkpoints without an audio tokenizer also produce token-only models by default.
+
+The decoder uses float32 weights with either transformer precision and adds about 82 MiB to the standard model.
 
 ### Generate Speech
-
-Install the Python dependencies for WAV decoding and reference audio extraction once. Python 3.12, PyTorch 2.8, and Transformers 5.3 are a tested combination.
-
-```bash
-python -m pip install torch torchaudio "transformers>=5.3" soundfile
-```
 
 The [Higgs codec](https://huggingface.co/k2-fsa/OmniVoice/blob/main/audio_tokenizer/config.json) uses 25 frames per second at 24 kHz. For a fixed duration, use `--duration` in seconds. Otherwise, the model estimates duration from text, reference audio length, and `--speed`.
 
@@ -71,23 +68,24 @@ The [Higgs codec](https://huggingface.co/k2-fsa/OmniVoice/blob/main/audio_tokeni
     -m models/omnivoice-model.bin \
     -t "Hello, this is a test of the OmniVoice text-to-speech system." \
     --language en \
-    -o output.bin
+    -o output.wav
 ```
 
-**Voice cloning** uses reference audio and its transcript.
+**Voice cloning** uses reference tokens and a transcript. Only the initial conversion from a reference WAV to tokens needs the Higgs encoder. Skip that step if you already have the tokens.
 
 ```bash
-# Step 1: Extract reference audio tokens
+# Extract reference tokens once per clip
+python -m pip install torch torchaudio "transformers>=5.3" soundfile
 python scripts/extract-ref-tokens.py --audio ref.wav --output ref.bin
 
-# Step 2: Generate with voice cloning
+# Reuse the tokens for native voice cloning
 ./build/bin/omnivoice-cli \
     -m models/omnivoice-model.bin \
     -t "Hello, this is a test of voice cloning." \
     --ref-tokens ref.bin \
     --ref-text "This is the reference transcript." \
     --language en \
-    -o output.bin
+    -o output.wav
 ```
 
 **Voice design** takes a description of the desired voice.
@@ -98,16 +96,20 @@ python scripts/extract-ref-tokens.py --audio ref.wav --output ref.bin
     -t "Hello, this is a test of voice design." \
     --instruct "female, low pitch, british accent" \
     --language en \
-    -o output.bin
+    -o output.wav
 ```
 
-### Decode to Audio
+### Save or reuse audio tokens
 
-Decode the binary token file to a WAV file. Both Python helpers also accept `--model /path/to/OmniVoice` for a local checkpoint containing the `audio_tokenizer/` directory.
+Use `-o output.bin` to keep the generated codebook IDs. Decode an existing file without running the transformer again with a decoder-equipped model.
 
 ```bash
-python scripts/decode-audio-tokens.py --input output.bin --output output.wav
+./build/bin/omnivoice-cli -m models/omnivoice-model.bin --decode-tokens output.bin -o output.wav
 ```
+
+The C API exposes the same steps. Check `omnivoice_has_decoder`, then pass the output of `omnivoice_generate` to `omnivoice_decode_audio` for raw mono float samples. Use `omnivoice_save_wav` to normalize the peak to 0.9 and write PCM16. Release the samples with `omnivoice_free_audio` and the tokens with `omnivoice_free_ref_tokens`.
+
+The optional Python helpers support `--model /path/to/OmniVoice` for a local checkpoint. `scripts/decode-audio-tokens.py` remains available for comparisons with the PyTorch codec.
 
 For deterministic comparisons with greedy decoding, set both `--pos-temp 0` and `--class-temp 0`. A positive class temperature samples from the top 10% of token scores in each codebook.
 
@@ -119,8 +121,9 @@ usage: omnivoice-cli [options]
 options:
   -h,  --help              show this help message
   -m,  --model PATH        path to ggml model file (required)
-  -t,  --text TEXT         text to synthesize (required)
-  -o,  --output PATH       output token file path (required)
+  -t,  --text TEXT         text to synthesize
+       --decode-tokens PATH  decode an existing token file instead of using --text
+  -o,  --output PATH       .wav for 24 kHz mono audio or .bin for tokens (required)
        --ref-tokens PATH   pre-extracted reference audio tokens
        --ref-text TEXT      reference text for voice cloning
        --language LANG      language code (e.g., en, zh)
@@ -147,6 +150,8 @@ omnivoice.cpp/
 │   └── omnivoice.h                      # Public C API
 ├── src/
 │   ├── omnivoice.cpp                    # Model loading, graph, inference
+│   ├── higgs.h / higgs.cpp               # Higgs Audio V2 decoder
+│   ├── wav.cpp                           # Mono PCM16 WAV writer
 │   └── tokenizer.h / tokenizer.cpp       # Unicode BPE and duration estimation
 ├── tests/                               # Offline API and CLI tests
 ├── examples/
@@ -176,11 +181,11 @@ OmniVoice wraps a Qwen3-0.6B transformer with audio-specific layers. Its [model 
 ### Inference Pipeline
 
 ```
-Text + Ref Audio
+Text + optional reference tokens
        │
        ▼
 ┌──────────────┐
-│  Tokenize    │  BPE text tokenizer + Higgs audio encoder
+│  Tokenize    │  BPE text tokenizer
 └──────┬───────┘
        │
        ▼
@@ -195,7 +200,7 @@ Text + Ref Audio
        │
        ▼
 ┌──────────────┐
-│  Decode      │  Higgs audio decoder: tokens -> WAV
+│  Decode      │  Higgs decoder (ggml) -> PCM -> WAV
 └──────────────┘
 ```
 
@@ -220,11 +225,12 @@ The model file uses the following layout. The loader reads the attention head di
 [tensors    : ...]        # (n_dims, name_len, ftype, dims[], name, data) per tensor
 ```
 
+Decoder-equipped models include `higgs.*` tensor records. The decoder looks up the eight codebooks, sums the projected embeddings, and runs the DAC waveform decoder in overlapping chunks. Each frame yields 960 samples. The encoder and training tensors are omitted.
+
 ## Limitations
 
-- **Audio decode requires Python**: The Higgs audio tokenizer decode step currently uses a Python script. A future version will implement the Higgs decoder in C++ for fully standalone operation.
-- **CPU only**: GPU backends (CUDA, Metal) will be enabled via ggml in future versions.
-- **No quantization yet**: Weights are stored as F16 or F32. ggml quantization (Q4, Q8) support is planned.
+- Encoding a new reference WAV requires the Python helper. Auto voice, voice design and generation from saved reference tokens run entirely in C++.
+- Inference currently runs on the CPU with F16 or F32 weights.
 
 ## Acknowledgements
 
