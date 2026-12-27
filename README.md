@@ -4,7 +4,7 @@
 
 Generate speech locally from UTF-8 text with [OmniVoice](https://github.com/k2-fsa/OmniVoice). One C++17 command handles automatic voice selection, voice design and voice cloning. It writes a **24 kHz mono PCM16 WAV**. For cloning, add a reference WAV and its transcript.
 
-The runtime uses the bundled [ggml](ggml/) CPU backend and ICU. Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
+The runtime uses the [ggml](https://github.com/ggml-org/ggml) CPU backend and ICU. Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
 
 [Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
 
@@ -23,15 +23,17 @@ sudo apt update
 sudo apt install build-essential cmake git libicu-dev python3-venv
 ```
 
-Build in Release mode. The repository includes ggml, so no separate ggml installation is needed.
+Clone with Git to fetch the pinned ggml submodule, then build in Release mode. No separate ggml installation is needed.
 
 ```sh
-git clone https://github.com/pkufool/omnivoice.cpp.git
+git clone --recurse-submodules https://github.com/pkufool/omnivoice.cpp.git
 cd omnivoice.cpp
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target omnivoice-cli -j
 ./build/bin/omnivoice-cli --help
 ```
+
+For an existing checkout, run `git submodule update --init --recursive` from the repository root before configuring. Repeat it after pulling changes to the ggml pin. GitHub's source ZIP omits the submodule contents.
 
 Run the remaining commands from the repository root. Keep the build directory intact when using the default shared-library build. The executable loads the native libraries from the build tree.
 
@@ -75,7 +77,7 @@ The decoder is always included. The `.bin` file is the model loaded with `-m`. T
 
 Start with **Q8_0** for a smaller model and faster inference on the CPU tested below. Try Q4_0 or Q4_K to prioritize file size. Other supported values for `--ftype` are `q5_0`, `q5_k` and `q6_k`. Names are case insensitive.
 
-Build the project first. The converter calls the bundled ggml quantizers directly on the original checkpoint. This example keeps voice cloning enabled.
+Build the project first. The converter calls the project's ggml quantizers directly on the original checkpoint. This example keeps voice cloning enabled.
 
 ```sh
 build/venv/bin/python models/convert-omnivoice-to-ggml.py \
@@ -269,6 +271,10 @@ cmake -S . -B build -DBUILD_TESTING=ON \
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+### Updating ggml
+
+To test an upstream release, run `git -C ggml fetch origin --tags` and `git -C ggml switch --detach <tag-or-commit>`. Reconfigure, rebuild and run the tests above. Compare the same synthesis and cloning benchmarks before and after the update. Review the change with `git diff --submodule=log -- ggml`, then stage the tested revision with `git add ggml` and commit it in the parent repository.
 
 ## Troubleshooting
 

@@ -4,7 +4,7 @@
 
 用 C++17 在本地运行 [OmniVoice](https://github.com/k2-fsa/OmniVoice)。输入 UTF-8 文本，即可生成 **24 kHz、单声道、16 位 PCM 格式的 WAV 文件**。同一个命令行程序支持自动选择音色、用文字描述音色，以及通过参考录音克隆音色。
 
-推理使用仓库自带的 [ggml](ggml/) CPU 后端和 ICU。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
+推理使用 [ggml](https://github.com/ggml-org/ggml) CPU 后端和 ICU。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
 
 [编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
 
@@ -23,15 +23,17 @@ sudo apt update
 sudo apt install build-essential cmake git libicu-dev python3-venv
 ```
 
-仓库已包含 ggml 源码，无需单独安装。建议使用 Release 配置编译。
+用 Git 克隆仓库并拉取项目指定版本的 ggml 子模块，再使用 Release 配置编译。无需单独安装 ggml。
 
 ```sh
-git clone https://github.com/pkufool/omnivoice.cpp.git
+git clone --recurse-submodules https://github.com/pkufool/omnivoice.cpp.git
 cd omnivoice.cpp
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target omnivoice-cli -j
 ./build/bin/omnivoice-cli --help
 ```
+
+如果已克隆仓库，请在配置前进入项目根目录，运行 `git submodule update --init --recursive`。后续拉取的提交若更新了 ggml 版本，也要再运行一次该命令。GitHub 提供的源码 ZIP 不包含子模块内容。
 
 下文命令均在项目根目录执行。默认构建方式会生成动态库，运行时程序会从构建目录加载这些库，请保留完整的构建目录。
 
@@ -274,6 +276,10 @@ cmake -S . -B build -DBUILD_TESTING=ON \
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+### 更新 ggml
+
+测试上游新版本时，先运行 `git -C ggml fetch origin --tags`，再用 `git -C ggml switch --detach <tag-or-commit>` 切换到目标标签或提交。按上文重新配置、编译并运行测试，使用相同输入对比更新前后的语音合成和音色克隆性能。用 `git diff --submodule=log -- ggml` 检查变更，确认后在主仓库运行 `git add ggml` 并提交测试通过的版本。
 
 ## 常见问题
 

@@ -16,6 +16,11 @@ option(OMNIVOICE_BUILD_EXAMPLES "Build examples" ON)
 
 # ggml
 if (NOT TARGET ggml)
+    if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ggml/CMakeLists.txt")
+        message(FATAL_ERROR
+            "The ggml submodule is missing. From the omnivoice.cpp checkout, run "
+            "'git submodule update --init --recursive' and configure again.")
+    endif()
     add_subdirectory(ggml)
 endif()
 
