@@ -52,7 +52,7 @@ struct omnivoice_hparams {
     int32_t num_audio_codebook = 8;
     float   rope_theta         = 1000000.0f;
     float   rms_norm_eps       = 1e-6f;
-    int32_t ftype              = 1;     // 0=f32, 1=f16
+    int32_t ftype              = GGML_TYPE_F16; // preferred transformer matrix type
 
     int32_t head_dim = 0;  // inferred from Q-norm, independent of hidden_size
 };
@@ -98,9 +98,11 @@ struct omnivoice_model {
 
     // ggml contexts
     struct ggml_context * ctx_w = nullptr;      // weights context
+    struct ggml_context * ctx_packed = nullptr;
 
     // backend
     ggml_backend_buffer_t buf_w = nullptr;
+    ggml_backend_buffer_t buf_packed = nullptr;
 };
 
 struct omnivoice_context {
@@ -109,6 +111,8 @@ struct omnivoice_context {
     ggml_backend_t backend = nullptr;
 
     ~omnivoice_context() {
+        if (model.buf_packed) ggml_backend_buffer_free(model.buf_packed);
+        if (model.ctx_packed) ggml_free(model.ctx_packed);
         if (model.buf_w) ggml_backend_buffer_free(model.buf_w);
         if (model.ctx_w) ggml_free(model.ctx_w);
         if (backend) ggml_backend_free(backend);
@@ -165,6 +169,48 @@ struct tensor_record {
     std::streamoff offset;
 };
 
+// Only admit formats supported by both the converter and the CPU graph.
+// Validate before asking ggml for layout information (invalid IDs assert).
+static bool supported_weight_type(int32_t type) {
+    switch (type) {
+        case GGML_TYPE_F32:
+        case GGML_TYPE_F16:
+        case GGML_TYPE_Q4_0:
+        case GGML_TYPE_Q5_0:
+        case GGML_TYPE_Q8_0:
+        case GGML_TYPE_Q4_K:
+        case GGML_TYPE_Q5_K:
+        case GGML_TYPE_Q6_K:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Ask the CPU backend for its optional interleaved matrix layout. ggml
+// selects a kernel according to the CPU features, format and matrix shape.
+static ggml_backend_buffer_type_t cpu_repack_type(ggml_backend_t backend) {
+    auto get_types = reinterpret_cast<ggml_backend_dev_get_extra_bufts_t>(
+        ggml_backend_reg_get_proc_address(ggml_backend_cpu_reg(), "ggml_backend_dev_get_extra_bufts"));
+    if (get_types) {
+        for (auto * it = get_types(ggml_backend_get_device(backend)); it && *it; ++it) {
+            if (strcmp(ggml_backend_buft_name(*it), "CPU_REPACK") == 0) return *it;
+        }
+    }
+    return nullptr;
+}
+
+static bool can_repack(ggml_backend_t backend, ggml_backend_buffer_t probe,
+        ggml_type type, int width, int height) {
+    if (!probe) return false;
+    ggml_context_ptr ctx(ggml_init({3 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) return false;
+    auto * weight = ggml_new_tensor_2d(ctx.get(), type, width, height);
+    weight->buffer = probe;
+    auto * x = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, width, 1);
+    return ggml_backend_supports_op(backend, ggml_mul_mat(ctx.get(), weight, x));
+}
+
 static std::map<std::string, tensor_record> index_tensors(std::istream & input) {
     auto start = input.tellg();
     input.seekg(0, std::ios::end);
@@ -176,7 +222,7 @@ static std::map<std::string, tensor_record> index_tensors(std::istream & input) 
         record.dims = read_value<int32_t>(input);
         int length = read_value<int32_t>(input);
         record.type = read_value<int32_t>(input);
-        if ((record.dims != 1 && record.dims != 2) || (record.type != 0 && record.type != 1) ||
+        if ((record.dims != 1 && record.dims != 2) || !supported_weight_type(record.type) ||
                 length <= 0 || length > 512) {
             throw std::runtime_error("invalid tensor header");
         }
@@ -184,13 +230,16 @@ static std::map<std::string, tensor_record> index_tensors(std::istream & input) 
         record.height = record.dims == 2 ? read_value<int32_t>(input) : 1;
         auto name = read_string(input, length);
         record.offset = input.tellg();
-        int bytes = record.type == 1 ? 2 : 4;
-        if (record.width < 1 || record.height < 1 ||
-                int64_t(record.width) * record.height > (end - record.offset) / bytes) {
+        const auto type = static_cast<ggml_type>(record.type);
+        if (record.width < 1 || record.height < 1 || record.width % ggml_blck_size(type) != 0) {
+            throw std::runtime_error("invalid dimensions or block alignment: " + name);
+        }
+        const std::streamoff row_bytes = ggml_row_size(type, record.width);
+        if (record.height > (end - record.offset) / row_bytes) {
             throw std::runtime_error("invalid or truncated tensor: " + name);
         }
         if (!tensors.emplace(name, record).second) throw std::runtime_error("duplicate tensor: " + name);
-        input.seekg(int64_t(record.width) * record.height * bytes, std::ios::cur);
+        input.seekg(row_bytes * record.height, std::ios::cur);
     }
     return tensors;
 }
@@ -226,7 +275,7 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
             hp.num_audio_codebook < 1 || hp.num_audio_codebook > OMNIVOICE_MAX_CODEBOOKS ||
             !std::isfinite(hp.rope_theta) || hp.rope_theta <= 0 ||
             !std::isfinite(hp.rms_norm_eps) || hp.rms_norm_eps <= 0 ||
-            (hp.ftype != 0 && hp.ftype != 1)) {
+            !supported_weight_type(hp.ftype)) {
         throw std::runtime_error("invalid model hyperparameters");
     }
 
@@ -243,6 +292,10 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
     const size_t count = records.size();
     model.ctx_w = ggml_init({ggml_tensor_overhead() * count, nullptr, true});
     if (!model.ctx_w) throw std::runtime_error("failed to initialize weight context");
+    ctx.backend = ggml_backend_cpu_init();
+    if (!ctx.backend) throw std::runtime_error("failed to initialize CPU backend");
+    auto packed_type = hp.ftype > 1 ? cpu_repack_type(ctx.backend) : nullptr;
+    ggml_backend_buffer_ptr probe(packed_type ? ggml_backend_buft_alloc_buffer(packed_type, 0) : nullptr);
 
     std::vector<std::pair<ggml_tensor *, tensor_record>> weights;
     auto weight = [&](const std::string & name, int width, int height = 0, bool codec = false) {
@@ -252,7 +305,22 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
             throw std::runtime_error("shape mismatch: " + name);
         }
         ggml_type type = hp.ftype && height && !codec ? GGML_TYPE_F16 : GGML_TYPE_F32;
-        auto * tensor = ggml_new_tensor_2d(model.ctx_w, type, width, record.height);
+        auto * storage = model.ctx_w;
+        if (ggml_is_quantized(static_cast<ggml_type>(record.type))) {
+            if (codec || !height || record.type != hp.ftype || name.find("llm.") != 0) {
+                throw std::runtime_error("unexpected quantized tensor: " + name);
+            }
+            type = static_cast<ggml_type>(record.type);
+            // Embeddings are row lookups, never packed matrix products.
+            if (name.find("llm.layers.") == 0 && can_repack(ctx.backend, probe.get(), type, width, height)) {
+                if (!model.ctx_packed) {
+                    model.ctx_packed = ggml_init({ggml_tensor_overhead() * count, nullptr, true});
+                    if (!model.ctx_packed) throw std::runtime_error("cannot initialize packed weights");
+                }
+                storage = model.ctx_packed;
+            }
+        }
+        auto * tensor = ggml_new_tensor_2d(storage, type, width, record.height);
         ggml_set_name(tensor, name.c_str());
         weights.emplace_back(tensor, record);
         return tensor;
@@ -303,17 +371,24 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
         layer.w_down    = weight(prefix + "mlp.down_proj.weight", inter, h);
     }
 
-    ctx.backend = ggml_backend_cpu_init();
-    if (!ctx.backend) throw std::runtime_error("failed to initialize CPU backend");
     model.buf_w = ggml_backend_alloc_ctx_tensors(model.ctx_w, ctx.backend);
     if (!model.buf_w) throw std::runtime_error("failed to allocate weight buffer");
+    if (model.ctx_packed) {
+        model.buf_packed = ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_packed, packed_type);
+        if (!model.buf_packed) throw std::runtime_error("failed to allocate packed weight buffer");
+    }
 
-    // CPU tensors are host-accessible. Read directly into their final storage.
+    // Only the optional packed buffer needs a temporary copy for tensor_set.
+    std::vector<char> scratch;
     for (const auto & [tensor, record] : weights) {
         input.seekg(record.offset);
-        if ((record.type == 1) == (tensor->type == GGML_TYPE_F16)) {
+        if (model.buf_packed && tensor->buffer == model.buf_packed) {
+            scratch.resize(ggml_nbytes(tensor));
+            input.read(scratch.data(), scratch.size());
+            ggml_backend_tensor_set(tensor, scratch.data(), 0, scratch.size());
+        } else if (record.type == tensor->type) {
             input.read(static_cast<char *>(tensor->data), ggml_nbytes(tensor));
-        } else if (record.type == 0) {
+        } else if (record.type == GGML_TYPE_F32) {
             std::vector<float> data(ggml_nelements(tensor));
             input.read(reinterpret_cast<char *>(data.data()), data.size() * sizeof(float));
             ggml_fp32_to_fp16_row(data.data(), static_cast<ggml_fp16_t *>(tensor->data), data.size());

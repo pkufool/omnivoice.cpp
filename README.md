@@ -64,11 +64,31 @@ OmniVoice/
 | Converter option | Effect |
 | --- | --- |
 | `--codec PATH` | Read the two codec files from another local directory. |
-| `--ftype 1` | Default. Store transformer matrices in F16. The full model is about 1.83 GiB. |
-| `--ftype 0` | Store transformer matrices in F32 for precision comparisons. This uses more memory and may change generation. |
+| `--ftype f16` / `1` | Default. Store transformer matrices in F16. The full model is about 1.83 GiB. |
+| `--ftype f32` / `0` | Store transformer matrices in F32 for precision comparisons. This uses more memory and may change generation. |
 | `--no-encoder` | Save about 618 MiB if you only need automatic voice selection or voice design. This model cannot clone a WAV reference. |
 
-The decoder is always included. Codec weights stay in F32 with either transformer setting. The `.bin` file is the model loaded with `-m`. The CLI accepts text and an optional reference WAV, and only writes WAV files.
+The decoder is always included. Codec weights stay in F32 for all transformer formats. The `.bin` file is the model loaded with `-m`. The CLI accepts text and an optional reference WAV, and only writes WAV files.
+
+### Integer quantization
+
+Start with **Q8_0** for a smaller model and faster inference on the CPU tested below. Try Q4_0 or Q4_K to prioritize file size. Other supported values for `--ftype` are `q5_0`, `q5_k` and `q6_k`. Names are case insensitive.
+
+Build the project first. The converter calls the bundled ggml quantizers directly on the original checkpoint. This example keeps voice cloning enabled.
+
+```sh
+build/venv/bin/python models/convert-omnivoice-to-ggml.py \
+    --model k2-fsa/OmniVoice --ftype q8_0 \
+    --output models/omnivoice-q8_0.bin
+
+./build/bin/omnivoice-cli -m models/omnivoice-q8_0.bin \
+    --threads 8 --num-step 8 --language en \
+    -t "I could hear the birds singing outside my window." -o quantized.wav
+```
+
+The converter locates the shared `ggml-base` library under the default `build` directory. For a custom build pass `--ggml-lib /path/to/libggml-base.so` (use `.dylib` on macOS). For a static runtime build, use a separate `-DBUILD_SHARED_LIBS=ON` build for conversion.
+
+Quantization covers the Qwen text embedding and layer projections. The audio embedding and prediction head stay in F16, and normalization parameters and the Higgs codec stay in F32. Matrices whose row width does not fit the block size fall back to F16. On supported CPUs ggml repacks the projection weights at load time for faster matrix multiplication. Other CPUs use the standard quantized kernels. Inference uses the same CLI options as a floating-point model.
 
 ## Generate speech
 
@@ -166,6 +186,22 @@ Apple M4 Pro, 12 CPU cores, 24 GiB memory, macOS 26.7.3 arm64. Release build, 4 
 
 With 8 threads and 8 steps, plain synthesis finished just ahead of playback time for this sentence. Cloning took 6.04 seconds, including about 0.81 seconds for reference encoding and 4.50 seconds for transformer generation. The reference also lengthens the transformer's input at every step. These measurements cover speed only. Listen to the output when reducing steps.
 
+### Integer model comparison
+
+This separate run retested F16 alongside six quantized models on the same M4 Pro with 8 threads and 8 steps. The inputs, warm-up and median calculation were unchanged. Sizes include the full Higgs codec. Each RTF cell shows **inference / end-to-end**.
+
+| Format | File size (MiB) | Speech RTF | Cloning RTF |
+| --- | ---: | ---: | ---: |
+| F16 | 1873.2 | 0.78 / 0.91 | 1.58 / 1.72 |
+| Q8_0 | 1340.5 | 0.36 / 0.49 | 0.79 / 0.91 |
+| Q6_K | 1203.0 | 0.52 / 0.64 | 1.03 / 1.15 |
+| Q5_K | 1127.5 | 0.51 / 0.62 | 1.03 / 1.15 |
+| Q5_0 | 1127.5 | 1.07 / 1.15 | 1.93 / 2.01 |
+| Q4_K | 1056.5 | 0.44 / 0.54 | 0.91 / 1.00 |
+| Q4_0 | 1056.5 | 0.36 / 0.45 | 0.77 / 0.86 |
+
+At the default 32 steps and 8 threads, Q8_0 achieved end-to-end RTFs of 1.26 for speech and 2.27 for cloning. Q4_0 measured 1.23 and 2.46 respectively. In the 8-step English speech sample, Q4_0 repeated “my” once. The Q8_0 sample read the sentence correctly. This was a small listening check. Test your own prompts and references, since quality and CPU kernel performance vary.
+
 ### Reproduce the benchmark
 
 Create `reference.wav` using the cloning example above. The script uses only the Python standard library and writes temporary WAVs. Omit both reference arguments to measure plain synthesis alone.
@@ -180,7 +216,7 @@ python3 scripts/benchmark.py \
     --ref-text "The morning sun was just beginning to shine through the trees."
 ```
 
-Repeat with `--threads 8` for the second set of rows. Use `--duration 0` to benchmark estimated lengths. The script prints timings in seconds for loading, reference encoding, generation, decoding and writing, along with each run's RTF and the medians. For comparisons, keep the model, input, reference, output length and thread count fixed.
+For quantized models, substitute the converted model path and use `--threads 8 --steps 8`. Repeat the F16 command with `--threads 8` for the second set of rows. Use `--duration 0` to benchmark estimated lengths. The script prints timings in seconds for loading, reference encoding, generation, decoding and writing, along with each run's RTF and the medians. For comparisons, keep the model, input, reference, output length and thread count fixed.
 
 ## How it works
 
@@ -200,7 +236,7 @@ The [public C API](include/omnivoice.h) exposes the stages separately. See the [
 
 ## Tests
 
-Build all targets for the offline tests. The converter and CLI integration test needs NumPy and safetensors. Add `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` to the configure command to also check the full encoder against known PyTorch results.
+Build all targets for the offline tests. The converter and CLI integration test needs NumPy and safetensors. Add `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` to the configure command to also check the full encoder against known PyTorch results. Shared builds test all six quantized formats. For a sanitizer build, set `-DOMNIVOICE_TEST_GGML_LIB=/path/to/release/libggml-base.so` so Python can use an uninstrumented library during conversion.
 
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON \

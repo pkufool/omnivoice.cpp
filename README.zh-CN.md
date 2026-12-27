@@ -64,11 +64,31 @@ OmniVoice/
 | 转换参数 | 用途 |
 | --- | --- |
 | `--codec PATH` | 从指定的本地目录读取音频编解码器的配置和权重。 |
-| `--ftype 1` | 默认选项。Transformer 矩阵使用 F16，完整模型约 1.83 GiB。 |
-| `--ftype 0` | Transformer 矩阵使用 F32，方便对比精度。占用更多内存，生成结果也可能不同。 |
+| `--ftype f16` / `1` | 默认选项。Transformer 矩阵使用 F16，完整模型约 1.83 GiB。 |
+| `--ftype f32` / `0` | Transformer 矩阵使用 F32，方便对比精度。占用更多内存，生成结果也可能不同。 |
 | `--no-encoder` | 只需要自动音色或音色设计时，可省去约 618 MiB 的编码器权重。该模型无法用参考录音克隆音色。 |
 
 转换时始终保留解码器。音频编解码器权重均使用 F32。`.bin` 是通过 `-m` 加载的模型文件。命令行程序接收文本和可选的参考 WAV，只输出 WAV 文件。
+
+### 整数量化
+
+建议先试 **Q8_0**。它能减小模型体积，在下方的 CPU 测试中也能缩短推理时间。若要进一步缩小文件，可以试 Q4_0 或 Q4_K。支持的 `--ftype` 取值还包括 `q5_0`、`q5_k` 和 `q6_k`，格式名大小写均可。
+
+转换脚本直接调用当前项目编译出的 ggml 量化函数。先按上文编译，再从原始权重转换。下面的命令会保留完整的音色克隆功能。
+
+```sh
+build/venv/bin/python models/convert-omnivoice-to-ggml.py \
+    --model k2-fsa/OmniVoice --ftype q8_0 \
+    --output models/omnivoice-q8_0.bin
+
+./build/bin/omnivoice-cli -m models/omnivoice-q8_0.bin \
+    --threads 8 --num-step 8 --language en \
+    -t "I could hear the birds singing outside my window." -o quantized.wav
+```
+
+转换脚本会在默认的 `build` 目录查找 `ggml-base` 动态库。如果使用自定义目录，可传入 `--ggml-lib /path/to/libggml-base.so`（macOS 使用 `.dylib`）。若只构建了静态库，请另用 `-DBUILD_SHARED_LIBS=ON` 构建转换所需的动态库。
+
+量化范围包括 Qwen 文本嵌入和各层投影矩阵。音频嵌入和输出头保留 F16，归一化参数和 Higgs 编解码器保留 F32。矩阵行宽与块大小不兼容时回退到 F16。加载时，ggml 会在支持的 CPU 上重排投影权重以加速矩阵乘法，其他平台使用常规量化内核。推理命令与浮点模型相同。
 
 ## 合成语音
 
@@ -166,6 +186,22 @@ OmniVoice/
 
 在这组输入上，使用 8 个线程、8 步解码时，普通合成的端到端耗时为 3.47 秒，略快于音频播放速度。克隆耗时为 6.04 秒，其中参考音频编码约需 0.81 秒，Transformer 生成约需 4.50 秒。参考音频还会增加 Transformer 每一步的上下文长度。测试没有对音质打分，减少步数后请试听并对比。
 
+### 整数量化对比
+
+在同一台 M4 Pro 上，用 8 个线程和 8 步解码重新测量了 F16 基线及六种量化模型。输入、预热和取中位数的方法同上。文件大小包含完整的 Higgs 编解码器。每个 RTF 单元格按**推理 / 端到端**排列。
+
+| 格式 | 文件大小 (MiB) | 普通合成 RTF | 音色克隆 RTF |
+| --- | ---: | ---: | ---: |
+| F16 | 1873.2 | 0.78 / 0.91 | 1.58 / 1.72 |
+| Q8_0 | 1340.5 | 0.36 / 0.49 | 0.79 / 0.91 |
+| Q6_K | 1203.0 | 0.52 / 0.64 | 1.03 / 1.15 |
+| Q5_K | 1127.5 | 0.51 / 0.62 | 1.03 / 1.15 |
+| Q5_0 | 1127.5 | 1.07 / 1.15 | 1.93 / 2.01 |
+| Q4_K | 1056.5 | 0.44 / 0.54 | 0.91 / 1.00 |
+| Q4_0 | 1056.5 | 0.36 / 0.45 | 0.77 / 0.86 |
+
+默认 32 步、8 线程时，Q8_0 的普通合成和克隆端到端 RTF 分别为 1.26 和 2.27，Q4_0 分别为 1.23 和 2.46。8 步测试中，Q4_0 的英文普通合成样本重复了一次 “my”，同一输入的 Q8_0 样本没有这个问题。这只是少量样本的试听结果。不同 CPU 的内核支持和性能会有差异，请使用自己的文本和参考录音复测。
+
 ### 复现性能测试
 
 为了和表格中的英文输入保持一致，先生成英文参考音频。测试脚本仅依赖 Python 标准库，输出 WAV 保存在临时目录中。只测普通语音合成时，去掉两个参考音频参数即可。
@@ -185,7 +221,7 @@ python3 scripts/benchmark.py \
     --ref-text "The morning sun was just beginning to shine through the trees."
 ```
 
-将 `--threads 4` 改为 `--threads 8` 再运行一次，即可复现后四行的测试配置。将 `--duration` 设为 `0` 可以测量自动估算时长时的性能。脚本会分别显示模型加载、参考音频编码、语音生成、波形解码和写入文件的耗时（秒），同时输出每次的 RTF 及各项中位数。比较两组结果时，建议只改变一个参数。
+测试量化模型时，请替换模型路径，使用 `--threads 8 --steps 8`。测试 F16 时，将 `--threads 4` 改为 `--threads 8` 再运行一次，即可复现后四行的测试配置。将 `--duration` 设为 `0` 可以测量自动估算时长时的性能。脚本会分别显示模型加载、参考音频编码、语音生成、波形解码和写入文件的耗时（秒），同时输出每次的 RTF 及各项中位数。比较两组结果时，建议只改变一个参数。
 
 ## 实现原理
 
@@ -205,7 +241,7 @@ python3 scripts/benchmark.py \
 
 ## 运行测试
 
-构建全部目标后可以离线运行测试。转换脚本与命令行程序的集成测试需要 NumPy 和 safetensors。若要用 PyTorch 的已知结果验证完整编码器，在配置命令中加入 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"`。
+构建全部目标后可以离线运行测试。转换脚本与命令行程序的集成测试需要 NumPy 和 safetensors。若要用 PyTorch 的已知结果验证完整编码器，在配置命令中加入 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"`。动态库构建会测试六种量化格式。使用 Sanitizer 时，可通过 `-DOMNIVOICE_TEST_GGML_LIB=/path/to/release/libggml-base.so` 指定未经插桩的动态库供 Python 转换脚本使用。
 
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON \

@@ -4,13 +4,16 @@
 Usage:
     python convert-omnivoice-to-ggml.py --model k2-fsa/OmniVoice --output omnivoice-model.bin
     python convert-omnivoice-to-ggml.py --model ./local_model_dir --output omnivoice-model.bin --ftype 0
+    python convert-omnivoice-to-ggml.py --model ./local_model_dir --output voice-q8.bin --ftype q8_0
 
 The output binary can be loaded by the omnivoice.cpp C++ inference engine.
 """
 
 import argparse
+import ctypes as ct
 import json
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -18,6 +21,65 @@ import numpy as np
 from safetensors import safe_open
 
 OMNIVOICE_FILE_MAGIC = 0x6F6D6E69  # "omni"
+
+# File tensor types use the ggml_type IDs from ggml/include/ggml.h.
+TYPES = {"f32": 0, "f16": 1, "q4_0": 2, "q5_0": 6, "q8_0": 8, "q4_k": 12, "q5_k": 13, "q6_k": 14}
+
+
+def precision(value):
+    # Keep the original numeric --ftype 0 and 1 interface.
+    return {"0": "f32", "1": "f16"}.get(value, value.lower())
+
+
+class Quantizer:
+    """Call the same ggml block quantizers used by the native backend."""
+
+    def __init__(self, name, library):
+        if sys.byteorder != "little":
+            raise ValueError("Quantization requires a little-endian host")
+        if library is None:
+            build = Path(__file__).resolve().parents[1] / "build"
+            filename = {"darwin": "libggml-base.dylib", "win32": "ggml-base.dll"}.get(
+                sys.platform, "libggml-base.so")
+            paths = [build / d / filename for d in ("ggml/src", "bin", "bin/Release")]
+            library = next((p for p in paths if p.is_file()), None)
+        if not library or not library.is_file():
+            raise FileNotFoundError("Build ggml-base with -DBUILD_SHARED_LIBS=ON or pass --ggml-lib PATH")
+        lib = ct.CDLL(str(library.resolve()))
+        lib.ggml_type_name.argtypes = [ct.c_int]
+        lib.ggml_type_name.restype = ct.c_char_p
+        lib.ggml_blck_size.argtypes = [ct.c_int]
+        lib.ggml_blck_size.restype = ct.c_int64
+        lib.ggml_row_size.argtypes = [ct.c_int, ct.c_int64]
+        lib.ggml_row_size.restype = ct.c_size_t
+        lib.ggml_quantize_chunk.argtypes = [ct.c_int, ct.c_void_p, ct.c_void_p, ct.c_int64,
+                                            ct.c_int64, ct.c_int64, ct.c_void_p]
+        lib.ggml_quantize_chunk.restype = ct.c_size_t
+        self.type = TYPES[name]
+        if lib.ggml_type_name(self.type).decode().lower() != name:
+            raise ValueError(f"Incompatible ggml library for {name}")
+        self.block = lib.ggml_blck_size(self.type)
+        self.matrices = 0
+        self.lib = lib
+
+    def write(self, output, tensor):
+        rows, width = tensor.shape
+        if not rows or not width or width % self.block:
+            raise ValueError(f"Invalid matrix {tensor.shape} for {self.block}-element blocks")
+        row_bytes = self.lib.ggml_row_size(self.type, width)
+        # Bound scratch memory even for the 150k-row vocabulary matrix.
+        batch = max(1, (4 * 1024 * 1024) // width)
+        for start in range(0, rows, batch):
+            src = np.ascontiguousarray(tensor[start:start + batch], dtype=np.float32)
+            if not np.isfinite(src).all():
+                raise ValueError("Cannot quantize non-finite weights")
+            dst = np.empty((len(src), row_bytes), dtype=np.uint8)
+            size = self.lib.ggml_quantize_chunk(self.type, src.ctypes.data, dst.ctypes.data,
+                                                0, len(src), width, None)
+            if size != dst.nbytes:
+                raise ValueError("Unexpected number of bytes from ggml_quantize_chunk")
+            dst.tofile(output)
+        self.matrices += 1
 
 
 def get_parser():
@@ -38,11 +100,12 @@ def get_parser():
     )
     parser.add_argument(
         "--ftype",
-        type=int,
-        default=1,
-        choices=[0, 1],
-        help="Transformer precision: 0=float32, 1=float16 (default: 1)",
+        type=precision,
+        default="f16",
+        choices=TYPES,
+        help="Transformer precision (default f16, 0 and 1 alias f32 and f16)",
     )
+    parser.add_argument("--ggml-lib", type=Path, help="Path to a shared ggml-base library for quantization")
     parser.add_argument("--codec", type=Path, help="Local Higgs audio_tokenizer directory")
     parser.add_argument("--no-encoder", action="store_true",
                         help="Omit the reference audio encoder and keep the WAV decoder")
@@ -102,16 +165,27 @@ def write_header(output, config, ftype):
     ))
 
 
-def write_tensor(output, name, tensor, ftype):
+def write_tensor(output, name, tensor, ftype, quantizer=None):
     if tensor.ndim not in (1, 2):
         raise ValueError(f"Unexpected shape {tensor.shape} for {name}")
-    storage = ftype if tensor.ndim == 2 else 0
-    data = tensor.astype("<f2" if storage else "<f4", copy=False)
+    # Only quantize Qwen matrices. Keep the audio embedding and prediction
+    # head in F16, and all normalization and codec parameters in F32.
+    storage = 0
+    if tensor.ndim == 2:
+        storage = 1 if ftype else 0
+        if quantizer and name.startswith("llm."):
+            if tensor.shape[1] % quantizer.block == 0:
+                storage = quantizer.type
+            else:
+                print(f"Keeping {name} in F16, width is not a multiple of {quantizer.block}")
     name_bytes = name.encode("utf-8")
-    output.write(struct.pack("<iii", data.ndim, len(name_bytes), storage))
-    output.write(struct.pack(f"<{data.ndim}i", *reversed(data.shape)))
+    output.write(struct.pack("<iii", tensor.ndim, len(name_bytes), storage))
+    output.write(struct.pack(f"<{tensor.ndim}i", *reversed(tensor.shape)))
     output.write(name_bytes)
-    data.tofile(output)
+    if storage > 1:
+        quantizer.write(output, tensor)
+    else:
+        tensor.astype("<f2" if storage else "<f4", copy=False).tofile(output)
 
 
 def write_encoder(checkpoint, codec, emit):
@@ -259,6 +333,8 @@ def write_codec(output, directory, config, with_encoder):
 
 def main():
     args = get_parser().parse_args()
+    ftype = TYPES[args.ftype]
+    quantizer = Quantizer(args.ftype, args.ggml_lib) if ftype > 1 else None
     directory = Path(args.model)
     if not directory.is_dir():
         from huggingface_hub import snapshot_download
@@ -288,7 +364,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=output_path.parent) as temp:
         pending = Path(temp) / "model.bin"
         with pending.open("wb") as output:
-            write_header(output, config, args.ftype)
+            write_header(output, config, ftype)
             write_tokenizer(output, tokenizer, config["llm_config"]["vocab_size"])
             write_codec(output, codec, config, not args.no_encoder)
             for path in weights:
@@ -296,7 +372,11 @@ def main():
                 with safe_open(path, framework="numpy") as checkpoint:
                     for name in checkpoint.keys():
                         if name != "codebook_layer_offsets":
-                            write_tensor(output, name, checkpoint.get_tensor(name), args.ftype)
+                            write_tensor(output, name, checkpoint.get_tensor(name), ftype, quantizer)
+        if quantizer:
+            if not quantizer.matrices:
+                raise ValueError(f"No transformer matrices compatible with {args.ftype}")
+            print(f"Quantized {quantizer.matrices} transformer matrices to {args.ftype}")
         pending.replace(output_path)
     print(f"Done! Output: {output_path} ({output_path.stat().st_size / 1024**2:.1f} MiB)")
 

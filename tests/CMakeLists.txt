@@ -13,6 +13,20 @@ if (TARGET omnivoice-cli)
         add_test(NAME converter-cli COMMAND Python3::Interpreter
             ${CMAKE_CURRENT_SOURCE_DIR}/test-conversion.py $<TARGET_FILE:omnivoice-cli>)
         set_tests_properties(converter-cli PROPERTIES SKIP_RETURN_CODE 77)
+
+        # Python loads the converter's shared library directly. For sanitizer
+        # builds use a separate uninstrumented converter library if provided.
+        set(OMNIVOICE_TEST_GGML_LIB "" CACHE FILEPATH "Shared ggml-base for the quantized converter test")
+        if (NOT OMNIVOICE_TEST_GGML_LIB AND BUILD_SHARED_LIBS
+                AND NOT CMAKE_C_FLAGS MATCHES "sanitize" AND NOT CMAKE_CXX_FLAGS MATCHES "sanitize"
+                AND NOT GGML_SANITIZE_ADDRESS AND NOT GGML_SANITIZE_UNDEFINED AND NOT GGML_SANITIZE_THREAD)
+            set(OMNIVOICE_TEST_GGML_LIB $<TARGET_FILE:ggml-base>)
+        endif()
+        if (OMNIVOICE_TEST_GGML_LIB)
+            add_test(NAME quantized-cli COMMAND Python3::Interpreter
+                ${CMAKE_CURRENT_SOURCE_DIR}/test-conversion.py $<TARGET_FILE:omnivoice-cli> "${OMNIVOICE_TEST_GGML_LIB}")
+            set_tests_properties(quantized-cli PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
     endif()
 endif()
 

@@ -15,13 +15,13 @@ except ImportError:
     sys.exit(77)  # Optional converter dependencies
 
 
-def checkpoint(directory):
+def checkpoint(directory, width=32):
     books, vocab = 8, 1025
     config = {
         "audio_vocab_size": vocab, "audio_mask_id": vocab - 1, "num_audio_codebook": books,
         "llm_config": {
-            "vocab_size": 14, "hidden_size": 32, "num_attention_heads": 2,
-            "num_key_value_heads": 1, "num_hidden_layers": 1, "intermediate_size": 64,
+            "vocab_size": 14, "hidden_size": width, "num_attention_heads": width // 16,
+            "num_key_value_heads": 1, "num_hidden_layers": 1, "intermediate_size": 2 * width,
         },
     }
     # Include both serialized merge formats and a gap in the added token IDs.
@@ -37,23 +37,25 @@ def checkpoint(directory):
     (directory / "tokenizer.json").write_text(json.dumps(tokenizer))
 
     weights = {
-        "llm.embed_tokens.weight": np.ones((14, 32), np.float32),
-        "llm.norm.weight": np.ones(32, np.float32),
-        "audio_embeddings.weight": np.ones((books * vocab, 32), np.float32),
-        "audio_heads.weight": np.zeros((books * vocab, 32), np.float32),
+        "llm.embed_tokens.weight": np.ones((14, width), np.float32),
+        "llm.norm.weight": np.ones(width, np.float32),
+        "audio_embeddings.weight": np.ones((books * vocab, width), np.float32),
+        "audio_heads.weight": np.zeros((books * vocab, width), np.float32),
     }
     # Mask scores dominate but must never be returned.
     for i in range(books):
         weights["audio_heads.weight"][(i + 1) * vocab - 1] = 2
         weights["audio_heads.weight"][i * vocab + 2 * i + 1] = 1
     for name, shape in {
-        "input_layernorm": (32,), "post_attention_layernorm": (32,),
+        "input_layernorm": (width,), "post_attention_layernorm": (width,),
         "self_attn.q_norm": (32,), "self_attn.k_norm": (32,),
-        "self_attn.q_proj": (64, 32), "self_attn.k_proj": (32, 32),
-        "self_attn.v_proj": (32, 32), "self_attn.o_proj": (32, 64),
-        "mlp.gate_proj": (64, 32), "mlp.up_proj": (64, 32), "mlp.down_proj": (32, 64),
+        "self_attn.q_proj": (2 * width, width), "self_attn.k_proj": (32, width),
+        "self_attn.v_proj": (32, width), "self_attn.o_proj": (width, 2 * width),
+        "mlp.gate_proj": (2 * width, width), "mlp.up_proj": (2 * width, width),
+        "mlp.down_proj": (width, 2 * width),
     }.items():
-        weights[f"llm.layers.0.{name}.weight"] = np.zeros(shape, np.float32)
+        weights[f"llm.layers.0.{name}.weight"] = (np.ones(shape, np.float32) if len(shape) == 1
+                                                 else np.eye(*shape, dtype=np.float32))
     save_file(weights, str(directory / "model.safetensors"))
 
 
@@ -112,6 +114,46 @@ def decoder_fixture(directory, frames):
     layer("acoustic_decoder.conv2", (1, channels, 7), 1)[0, 0, 3] = 1
     save_file(weights, str(directory / "model.safetensors"))
     return np.floor(x / np.max(np.abs(x)) * 0.9 * 32768)
+
+
+def test_quantized(cli, library):
+    converter = Path(__file__).resolve().parents[1] / "models/convert-omnivoice-to-ggml.py"
+    with TemporaryDirectory() as temp:
+        directory = Path(temp)
+        checkpoint(directory, width=256)  # one K block per input row
+        expected = decoder_fixture(directory / "audio_tokenizer", 3)
+        model = directory / "quantized.bin"
+        wav = directory / "test.wav"
+        args = [cli, "-m", model, "-o", wav, "-t", "None", "--duration", "0.12", "--num-step", "2"]
+        for fmt, type_id in (("q4_0", 2), ("q5_0", 6), ("q8_0", 8), ("Q4_K", 12), ("q5_k", 13), ("q6_k", 14)):
+            subprocess.run([sys.executable, converter, "--model", directory, "--no-encoder",
+                            "--ggml-lib", library, "--ftype", fmt, "--output", model], check=True)
+            data = model.read_bytes()
+            for name, storage in ((b"llm.embed_tokens.weight", type_id),
+                                  (b"llm.layers.0.self_attn.q_proj.weight", type_id),
+                                  (b"audio_heads.weight", 1), (b"higgs.fc2.weight", 0)):
+                assert struct.unpack_from("<i", data, data.index(name) - 12)[0] == storage
+            subprocess.run(args, check=True)
+            with wave.open(str(wav)) as f:
+                pcm = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
+            np.testing.assert_allclose(pcm, expected, rtol=0, atol=2)
+
+        # Bad types, partial blocks and short rows must fail before ggml can assert.
+        index = data.index(b"llm.embed_tokens.weight")
+        for offset, bad in ((index - 12, 99), (index - 8, 255)):
+            model.write_bytes(data[:offset] + struct.pack("<i", bad) + data[offset + 4:])
+            assert subprocess.run(args).returncode == 1
+        model.write_bytes(data[:index + len(b"llm.embed_tokens.weight") + 1])
+        assert subprocess.run(args).returncode == 1
+
+        # A model with only narrow rows cannot be converted to K blocks.
+        checkpoint(directory, width=32)
+        model.write_bytes(data)
+        result = subprocess.run([sys.executable, converter, "--model", directory, "--no-encoder",
+                                 "--ggml-lib", library, "--ftype", "q4_k", "--output", model],
+                                capture_output=True)
+        assert result.returncode != 0 and b"No transformer matrices compatible" in result.stderr
+        assert model.read_bytes() == data
 
 
 def main(cli):
@@ -179,4 +221,7 @@ def main(cli):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) == 3:
+        test_quantized(*sys.argv[1:])
+    else:
+        main(sys.argv[1])

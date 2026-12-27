@@ -2,6 +2,7 @@
 // omnivoice-cli -m model.bin --ref-audio ref.wav --ref-text "Hi" -t "Hello" -o clone.wav
 
 #include "common.h"
+#include "ggml.h"
 #include "omnivoice.h"
 
 #include <chrono>
@@ -23,6 +24,10 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
+    // CPU repacking emits a debug line for every quantized projection.
+    ggml_log_set([](ggml_log_level level, const char * message, void *) {
+        if (level != GGML_LOG_LEVEL_DEBUG) std::fputs(message, stderr);
+    }, nullptr);
     fprintf(stderr, "omnivoice-cli: %s\n", omnivoice_print_system_info());
     const auto start = timer::now();
     std::unique_ptr<omnivoice_context, decltype(&omnivoice_free)> ctx(
