@@ -53,8 +53,30 @@ int omnivoice_tokenize(
     int n_max_tokens);
 
 // ---------------------------------------------------------------------------
-// Reference audio tokens I/O
+// Reference audio encoding and token I/O
 // ---------------------------------------------------------------------------
+
+bool omnivoice_has_encoder(const struct omnivoice_context * ctx);
+
+// Encode up to 60 seconds of mono float PCM. Resamples to 24 kHz and drops
+// any incomplete final 40 ms frame. Returns 0 on success and -1 on error.
+// Free the codebook-major [8, T] array with omnivoice_free_ref_tokens.
+int omnivoice_encode_audio(
+    struct omnivoice_context * ctx,
+    const float * samples,
+    int n_samples,
+    int sample_rate,
+    int32_t ** tokens,
+    int * n_codebooks,
+    int * n_frames);
+
+// Read a PCM or float32 WAV, mix channels to mono and encode as above.
+int omnivoice_encode_wav(
+    struct omnivoice_context * ctx,
+    const char * path,
+    int32_t ** tokens,
+    int * n_codebooks,
+    int * n_frames);
 
 // Load pre-extracted reference audio tokens from binary file.
 // Format: [num_codebooks(int32), num_frames(int32), tokens(int32 * C * T)]

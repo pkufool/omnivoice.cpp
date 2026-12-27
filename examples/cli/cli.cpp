@@ -1,4 +1,6 @@
 // omnivoice-cli -m model.bin -t "Hello world" -o output.wav
+// omnivoice-cli -m model.bin --ref-audio ref.wav --ref-text "Hi" -t "Hello" -o clone.wav
+// omnivoice-cli -m model.bin --encode-audio ref.wav -o tokens.bin
 // omnivoice-cli -m model.bin --decode-tokens tokens.bin -o output.wav
 
 #include "common.h"
@@ -12,10 +14,21 @@ static int generate(omnivoice_context * ctx, const omnivoice_cli_params & params
     int32_t * ref = nullptr;
     int ref_codebooks = 0;
     int ref_frames = 0;
-    if (!params.ref_tokens_path.empty() &&
+    if (!params.ref_audio_path.empty()) {
+        if (omnivoice_encode_wav(ctx, params.ref_audio_path.c_str(), &ref, &ref_codebooks, &ref_frames) != 0) {
+            fprintf(stderr, "Failed to encode reference WAV '%s'\n", params.ref_audio_path.c_str());
+            return -1;
+        }
+    } else if (!params.ref_tokens_path.empty() &&
             omnivoice_load_ref_tokens(params.ref_tokens_path.c_str(), &ref, &ref_codebooks, &ref_frames) != 0) {
         fprintf(stderr, "Failed to read reference tokens from '%s'\n", params.ref_tokens_path.c_str());
         return -1;
+    }
+    if (ref) {
+        fprintf(stderr, "Reference tokens: %d codebooks x %d frames\n", ref_codebooks, ref_frames);
+        if (params.ref_text.empty()) {
+            fprintf(stderr, "Warning: supply --ref-text with the reference transcript for best results.\n");
+        }
     }
     fprintf(stderr, "Generating speech for: \"%s\"\n", params.text.c_str());
     int result = omnivoice_generate(ctx, params.text.c_str(), params.language.c_str(),
@@ -37,6 +50,11 @@ int main(int argc, char ** argv) {
     std::unique_ptr<omnivoice_context, decltype(&omnivoice_free)> ctx(
         omnivoice_init_from_file(params.model_path.c_str(), params.gen_params.n_threads), omnivoice_free);
     if (!ctx) return 1;
+    if ((!params.ref_audio_path.empty() || !params.encode_path.empty()) && !omnivoice_has_encoder(ctx.get())) {
+        fprintf(stderr, "Model has no Higgs encoder. Reconvert with the full audio_tokenizer directory "
+                        "or use --ref-tokens for cloning.\n");
+        return 1;
+    }
     if (params.output_wav && !omnivoice_has_decoder(ctx.get())) {
         fprintf(stderr, "Model has no Higgs decoder. Reconvert with the audio_tokenizer directory "
                         "or use a .bin output for tokens.\n");
@@ -46,7 +64,12 @@ int main(int argc, char ** argv) {
     int32_t * data = nullptr;
     int codebooks = 0;
     int frames = 0;
-    if (params.decode_path.empty()) {
+    if (!params.encode_path.empty()) {
+        if (omnivoice_encode_wav(ctx.get(), params.encode_path.c_str(), &data, &codebooks, &frames) != 0) {
+            fprintf(stderr, "Failed to encode reference WAV '%s'\n", params.encode_path.c_str());
+            return 1;
+        }
+    } else if (params.decode_path.empty()) {
         if (generate(ctx.get(), params, &data, &codebooks, &frames) != 0) {
             fprintf(stderr, "Speech generation failed\n");
             return 1;

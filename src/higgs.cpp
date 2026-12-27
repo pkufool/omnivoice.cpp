@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-higgs_decoder::higgs_decoder(const weight_loader & load, int channels) {
+higgs_codec::higgs_codec(const weight_loader & load, int channels, bool with_encoder) {
     if (channels < 32 || channels > 1024 || channels % 32 != 0) {
         throw std::runtime_error("invalid Higgs decoder width");
     }
@@ -25,40 +25,61 @@ higgs_decoder::higgs_decoder(const weight_loader & load, int channels) {
         auto & b = blocks[i];
         b.alpha = load(prefix + "snake1.alpha", channels, 0);
         int out = channels / 2;
-        b.upsample.weight = load(prefix + "conv_t1.weight", channels, 2 * strides[i] * out);
-        b.upsample.bias = load(prefix + "conv_t1.bias", out, 0);
-        for (size_t j = 0; j < b.residuals.size(); ++j) {
-            auto name = prefix + "res_unit" + std::to_string(j + 1) + ".";
-            auto & u = b.residuals[j];
-            u.alpha1 = load(name + "snake1.alpha", out, 0);
-            u.conv1 = linear(name + "conv1", 7 * out, out);
-            u.alpha2 = load(name + "snake2.alpha", out, 0);
-            u.conv2 = linear(name + "conv2", out, out);
-        }
+        b.resample.weight = load(prefix + "conv_t1.weight", channels, 2 * strides[i] * out);
+        b.resample.bias = load(prefix + "conv_t1.bias", out, 0);
+        load_residuals(b, load, prefix, out);
         channels = out;
     }
     alpha = load("higgs.acoustic_decoder.snake1.alpha", channels, 0);
     output = linear("higgs.acoustic_decoder.conv2", 7 * channels, 1);
+    if (with_encoder) load_encoder(load);
+}
+
+void higgs_codec::load_residuals(block & b, const weight_loader & load, const std::string & prefix, int channels) {
+    for (size_t j = 0; j < b.residuals.size(); ++j) {
+        auto name = prefix + "res_unit" + std::to_string(j + 1) + ".";
+        auto & u = b.residuals[j];
+        u.alpha1 = load(name + "snake1.alpha", channels, 0);
+        u.conv1 = {load(name + "conv1.weight", 7 * channels, channels), load(name + "conv1.bias", channels, 0)};
+        u.alpha2 = load(name + "snake2.alpha", channels, 0);
+        u.conv2 = {load(name + "conv2.weight", channels, channels), load(name + "conv2.bias", channels, 0)};
+    }
 }
 
 // Activations are [channels, time] in ggml order, so channel-wise parameters
 // broadcast directly over time. All operations use F32, including im2col.
-ggml_tensor * higgs_decoder::forward(ggml_context * ctx, ggml_tensor * ids) const {
-    auto linear = [&](ggml_tensor * x, const layer & l) {
-        return ggml_add(ctx, ggml_mul_mat(ctx, l.weight, x), l.bias);
-    };
-    auto snake = [&](ggml_tensor * x, ggml_tensor * a) {
-        auto * sine = ggml_sin(ctx, ggml_mul(ctx, x, a));
-        auto * divisor = ggml_scale_bias(ctx, a, 1.0f, 1e-9f);
-        return ggml_add(ctx, x, ggml_div(ctx, ggml_sqr(ctx, sine), divisor));
-    };
-    auto conv7 = [&](ggml_tensor * x, const layer & l, int dilation) {
-        auto * kernel = ggml_reshape_3d(ctx, l.weight, 7, x->ne[0], l.bias->ne[0]);
-        auto * signal = ggml_cont(ctx, ggml_transpose(ctx, x));
-        auto * columns = ggml_im2col(ctx, kernel, signal, 1, 0, 3 * dilation, 0,
-                                    dilation, 0, false, GGML_TYPE_F32);
-        return linear(columns, l);
-    };
+ggml_tensor * higgs_codec::ops::linear(ggml_tensor * x, const layer & l) const {
+    auto * y = ggml_mul_mat(ctx, l.weight, x);
+    return l.bias ? ggml_add(ctx, y, l.bias) : y;
+}
+
+ggml_tensor * higgs_codec::ops::snake(ggml_tensor * x, ggml_tensor * a) const {
+    auto * sine = ggml_sin(ctx, ggml_mul(ctx, x, a));
+    auto * divisor = ggml_scale_bias(ctx, a, 1.0f, 1e-9f);
+    return ggml_add(ctx, x, ggml_div(ctx, ggml_sqr(ctx, sine), divisor));
+}
+
+ggml_tensor * higgs_codec::ops::conv(ggml_tensor * x, const layer & l, int stride, int pad, int dilation) const {
+    int64_t width = l.weight->ne[0] / x->ne[0];
+    auto * kernel = ggml_reshape_3d(ctx, l.weight, width, x->ne[0], l.weight->ne[1]);
+    auto * signal = ggml_cont(ctx, ggml_transpose(ctx, x));
+    auto * columns = ggml_im2col(ctx, kernel, signal, stride, 0, pad, 0, dilation, 0, false, GGML_TYPE_F32);
+    return linear(columns, l);
+}
+
+ggml_tensor * higgs_codec::ops::residuals(ggml_tensor * x, const block & b) const {
+    int dilation = 1;
+    for (const auto & u : b.residuals) {
+        auto * y = conv(snake(x, u.alpha1), u.conv1, 1, 3 * dilation, dilation);
+        y = linear(snake(y, u.alpha2), u.conv2);
+        x = ggml_add(ctx, x, y);
+        dilation *= 3;
+    }
+    return x;
+}
+
+ggml_tensor * higgs_codec::forward(ggml_context * ctx, ggml_tensor * ids) const {
+    ops op{ctx};
     auto upsample = [&](ggml_tensor * x, const layer & l, int stride) {
         // ConvTranspose1d with kernel 2*stride. Project all kernel taps at
         // once, then add the two overlapping halves shifted by one input step.
@@ -81,26 +102,20 @@ ggml_tensor * higgs_decoder::forward(ggml_context * ctx, ggml_tensor * ids) cons
     for (int i = 0; i < codebooks; ++i) {
         auto * indices = ggml_view_1d(ctx, ids, ids->ne[0], i * ids->nb[1]);
         auto * embedding = ggml_get_rows(ctx, quantizers[i].embedding, indices);
-        auto * projected = linear(embedding, quantizers[i].projection);
+        auto * projected = op.linear(embedding, quantizers[i].projection);
         x = x ? ggml_add(ctx, x, projected) : projected;
     }
-    x = conv7(linear(x, fc2), input, 1);
+    x = op.conv(op.linear(x, fc2), input, 1, 3);
     for (size_t i = 0; i < blocks.size(); ++i) {
         const auto & b = blocks[i];
-        x = upsample(snake(x, b.alpha), b.upsample, strides[i]);
-        int dilation = 1;
-        for (const auto & u : b.residuals) {
-            auto * y = conv7(snake(x, u.alpha1), u.conv1, dilation);
-            y = linear(snake(y, u.alpha2), u.conv2); // pointwise convolution
-            x = ggml_add(ctx, x, y);
-            dilation *= 3;
-        }
+        x = upsample(op.snake(x, b.alpha), b.resample, strides[i]);
+        x = op.residuals(x, b);
     }
     // Higgs removes the standard DAC decoder's final tanh.
-    return conv7(snake(x, alpha), output, 1);
+    return op.conv(op.snake(x, alpha), output, 1, 3);
 }
 
-void higgs_decoder::decode(ggml_backend_t backend, const int32_t * codes, int frames, float * pcm) const {
+void higgs_codec::decode(ggml_backend_t backend, const int32_t * codes, int frames, float * pcm) const {
     // Bound the full-rate convolution workspace. Each block adds 3*(1+3+9)
     // samples of context on each side at its own rate. Propagating this back
     // through the five strides and the two outer convolutions needs <= 12 frames.

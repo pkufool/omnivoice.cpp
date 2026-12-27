@@ -46,6 +46,8 @@ def get_parser():
     codec = parser.add_mutually_exclusive_group()
     codec.add_argument("--codec", type=Path, help="Local Higgs audio_tokenizer directory")
     codec.add_argument("--no-codec", action="store_true", help="Export a token-only model")
+    parser.add_argument("--no-encoder", action="store_true",
+                        help="Omit the reference audio encoder and keep the WAV decoder")
     return parser
 
 
@@ -114,8 +116,89 @@ def write_tensor(output, name, tensor, ftype):
     data.tofile(output)
 
 
-def write_decoder(output, directory, config):
-    """Keep the Higgs V2 decode path in F32, including the learned Snake parameters."""
+def write_encoder(checkpoint, codec, emit):
+    """Export only the reference encoder, sharing the decoder's RVQ tables."""
+    dac = codec["acoustic_model_config"]
+    hubert = codec["semantic_model_config"]
+    if (dac["downsampling_ratios"] != dac["upsampling_ratios"] or dac["encoder_hidden_size"] != 64
+            or codec["semantic_sample_rate"] != 16000 or codec["downsample_factor"] != 320
+            or codec["kernel_size"] != 3 or codec["unit_kernel_size"] != 3
+            or any(codec[key] != [1, 1] for key in ("strides", "channel_ratios", "block_dilations"))
+            or hubert["model_type"] != "hubert" or hubert["hidden_size"] != 768
+            or hubert["num_attention_heads"] != 12 or hubert["num_hidden_layers"] != 12
+            or hubert["intermediate_size"] != 3072 or hubert["do_stable_layer_norm"]
+            or hubert["layer_norm_eps"] != 1e-5 or hubert["hidden_act"] != "gelu"
+            or hubert["conv_dim"] != [512] * 7 or hubert["conv_kernel"] != [10, 3, 3, 3, 3, 2, 2]
+            or hubert["conv_stride"] != [5, 2, 2, 2, 2, 2, 2] or hubert["conv_bias"]
+            or hubert["feat_extract_norm"] != "group" or hubert["feat_extract_activation"] != "gelu"
+            or not hubert["feat_proj_layer_norm"] or hubert["num_conv_pos_embedding_groups"] != 16
+            or hubert["num_conv_pos_embeddings"] != 128 or hubert["conv_pos_batch_norm"]):
+        raise ValueError("Unsupported Higgs encoder configuration")
+
+    def layer(name, shape):
+        emit(name + ".weight", shape)
+        emit(name + ".bias", (shape[0],))
+
+    print("Converting Higgs V2 reference encoder...")
+    channels = 64
+    layer("acoustic_encoder.conv1", (channels, 1, 7))
+    for i, stride in enumerate(dac["downsampling_ratios"]):
+        prefix = f"acoustic_encoder.block.{i}."
+        for j in range(1, 4):
+            unit = prefix + f"res_unit{j}."
+            for n, kernel in [(1, 7), (2, 1)]:
+                emit(unit + f"snake{n}.alpha", (1, channels, 1))
+                layer(unit + f"conv{n}", (channels, channels, kernel))
+        emit(prefix + "snake1.alpha", (1, channels, 1))
+        layer(prefix + "conv1", (channels * 2, channels, 2 * stride))
+        channels *= 2
+    emit("acoustic_encoder.snake1.alpha", (1, channels, 1))
+    layer("acoustic_encoder.conv2", (256, channels, 3))
+
+    for i, kernel in enumerate(hubert["conv_kernel"]):
+        prefix = f"semantic_model.feature_extractor.conv_layers.{i}."
+        emit(prefix + "conv.weight", (512, 512 if i else 1, kernel))
+        if i == 0:
+            layer(prefix + "layer_norm", (512,))
+    layer("semantic_model.feature_projection.layer_norm", (512,))
+    layer("semantic_model.feature_projection.projection", (768, 512))
+
+    # Fold HuBERT's weight normalization along the kernel dimension once.
+    prefix = "semantic_model.encoder.pos_conv_embed.conv."
+    g = checkpoint.get_tensor(prefix + "parametrizations.weight.original0")
+    v = checkpoint.get_tensor(prefix + "parametrizations.weight.original1")
+    if g.shape != (1, 1, 128) or v.shape != (768, 48, 128):
+        raise ValueError("Invalid HuBERT positional convolution weights")
+    norm = np.sqrt(np.sum(v.astype(np.float64)**2, axis=(0, 1), keepdims=True))
+    if not np.all(norm > 0):
+        raise ValueError("Invalid HuBERT positional convolution norm")
+    emit(prefix + "weight", v.shape, v * (g / norm).astype(np.float32))
+    emit(prefix + "bias", (768,))
+    layer("semantic_model.encoder.layer_norm", (768,))
+    for i in range(12):
+        prefix = f"semantic_model.encoder.layers.{i}."
+        for name in ("q", "k", "v", "out"):
+            layer(prefix + f"attention.{name}_proj", (768, 768))
+        layer(prefix + "layer_norm", (768,))
+        layer(prefix + "feed_forward.intermediate_dense", (3072, 768))
+        layer(prefix + "feed_forward.output_dense", (768, 3072))
+        layer(prefix + "final_layer_norm", (768,))
+
+    emit("encoder_semantic.conv.weight", (768, 768, 3))
+    for i in range(2):
+        prefix = f"encoder_semantic.conv_blocks.{i}."
+        for j in range(2):
+            unit = prefix + f"res_units.{j}."
+            emit(unit + "conv1.weight", (768, 768, 3))
+            emit(unit + "conv2.weight", (768, 768, 1))
+        layer(prefix + "conv", (768, 768, 3))
+    layer("fc", (1024, 1024))
+    for i in range(8):
+        layer(f"quantizer.quantizers.{i}.project_in", (64, 1024))
+
+
+def write_codec(output, directory, config, with_encoder):
+    """Keep the codec in F32 to preserve nearest-neighbor decisions."""
     codec = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     dac = codec["acoustic_model_config"]
     channels = dac["decoder_hidden_size"]
@@ -129,8 +212,11 @@ def write_decoder(output, directory, config):
 
     print("Converting Higgs V2 decoder...")
     with safe_open(directory / "model.safetensors", framework="numpy") as checkpoint:
-        def emit(name, shape):
-            data = checkpoint.get_tensor(name)
+        group = "higgs."
+
+        def emit(name, shape, data=None):
+            if data is None:
+                data = checkpoint.get_tensor(name)
             if data.shape != shape:
                 raise ValueError(f"Expected {name} shape {shape}, got {data.shape}")
             if name.endswith(".alpha"):
@@ -140,7 +226,7 @@ def write_decoder(output, directory, config):
                 data = data.transpose(2, 1, 0).reshape(-1, shape[0])
             elif data.ndim == 3:
                 data = data.reshape(shape[0], -1)
-            write_tensor(output, "higgs." + name, np.ascontiguousarray(data), 0)
+            write_tensor(output, group + name, np.ascontiguousarray(data), 0)
 
         for i in range(8):
             prefix = f"quantizer.quantizers.{i}."
@@ -167,6 +253,10 @@ def write_decoder(output, directory, config):
         emit("acoustic_decoder.snake1.alpha", (1, channels, 1))
         emit("acoustic_decoder.conv2.weight", (1, channels, 7))
         emit("acoustic_decoder.conv2.bias", (1,))
+
+        if with_encoder:
+            group = "higgs.encoder."
+            write_encoder(checkpoint, codec, emit)
 
 
 def main():
@@ -201,7 +291,7 @@ def main():
             write_header(output, config, args.ftype)
             write_tokenizer(output, tokenizer, config["llm_config"]["vocab_size"])
             if not args.no_codec:
-                write_decoder(output, codec, config)
+                write_codec(output, codec, config, not args.no_encoder)
             for path in weights:
                 print(f"Converting {path.name}...")
                 with safe_open(path, framework="numpy") as checkpoint:

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import wave
@@ -134,7 +135,7 @@ def main(cli):
         checkpoint(directory, with_decoder=True)
         frames = 100  # exercise the boundary between two decoder chunks
         expected = decoder_fixture(directory / "audio_tokenizer", frames)
-        subprocess.run([sys.executable, converter, "--model", directory, "--output", model], check=True)
+        subprocess.run([sys.executable, converter, "--model", directory, "--no-encoder", "--output", model], check=True)
         wav = directory / "speech.wav"
         subprocess.run([cli, "-m", model, "-t", "None", "--num-step", "1",
                         "--duration", "4", "-o", wav], check=True)
@@ -150,6 +151,12 @@ def main(cli):
         args = [cli, "-m", model, "--decode-tokens", tokens, "-o", decoded]
         subprocess.run(args, check=True)
         assert decoded.read_bytes() == wav.read_bytes()
+        for options in (["--encode-audio", wav], ["-t", "None", "--ref-audio", wav]):
+            result = subprocess.run([cli, "-m", model, *options, "-o", directory / "ref.bin"],
+                                    capture_output=True)
+            assert result.returncode == 1 and b"no Higgs encoder" in result.stderr
+        assert subprocess.run([cli, "-m", model, "-t", "None", "--ref-tokens", tokens,
+                               "--ref-audio", wav, "-o", decoded]).returncode == 1
         # Reject aliases of an input even when their spelling differs.
         alias = directory / "audio_tokenizer" / ".." / model.name
         assert subprocess.run([cli, "-m", model, "-t", "None", "-o", alias]).returncode == 1
@@ -161,6 +168,13 @@ def main(cli):
 
         # Invalid decoder weights must not replace a working binary.
         original = model.read_bytes()
+        # Presence of any encoder tensor requires the entire encoder.
+        name = b"higgs.encoder.fc.bias"
+        with model.open("ab") as f:
+            f.write(struct.pack("<4i", 1, len(name), 0, 1024) + name + bytes(4096))
+        result = subprocess.run([cli, "-m", model, "-t", "None", "-o", tokens], capture_output=True)
+        assert result.returncode == 1 and b"missing tensor: higgs.encoder." in result.stderr
+        model.write_bytes(original)
         codec = directory / "audio_tokenizer"
         (codec / "model.safetensors").write_bytes(b"truncated")
         assert subprocess.run([sys.executable, converter, "--model", directory,

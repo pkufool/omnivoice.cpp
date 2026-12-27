@@ -8,6 +8,7 @@ find_package(ICU REQUIRED COMPONENTS uc i18n)
 add_library(omnivoice
     omnivoice.cpp
     higgs.cpp
+    higgs-encoder.cpp
     wav.cpp
     tokenizer.cpp
 )

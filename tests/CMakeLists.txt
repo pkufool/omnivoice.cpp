@@ -15,3 +15,12 @@ if (TARGET omnivoice-cli)
         set_tests_properties(converter-cli PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()
+
+add_executable(omnivoice-test-audio test-audio.cpp)
+target_link_libraries(omnivoice-test-audio PRIVATE omnivoice)
+add_test(NAME wav-and-resampling COMMAND omnivoice-test-audio)
+
+set(OMNIVOICE_TEST_MODEL "" CACHE FILEPATH "Full converted OmniVoice model for optional Higgs integration tests")
+if (OMNIVOICE_TEST_MODEL)
+    add_test(NAME higgs-encoder COMMAND omnivoice-test-audio "${OMNIVOICE_TEST_MODEL}")
+endif()

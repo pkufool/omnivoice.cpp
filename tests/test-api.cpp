@@ -90,6 +90,7 @@ int main() {
     auto * ctx = omnivoice_init_from_file(model_path, 2);
     CHECK(ctx && omnivoice_get_sample_rate(ctx) == 24000);
     CHECK(!omnivoice_has_decoder(ctx));
+    CHECK(!omnivoice_has_encoder(ctx));
     float * samples = nullptr;
     int n_samples = -1;
     int32_t codes[8] = {};
@@ -111,6 +112,8 @@ int main() {
     params.duration = 0.2f;
     int32_t * out = nullptr;
     int C, T;
+    CHECK(omnivoice_encode_wav(ctx, token_path, &out, &C, &T) != 0 && !out && !C && !T);
+    CHECK(omnivoice_encode_audio(ctx, invalid, 1, 24000, &out, &C, &T) != 0 && !out && !C && !T);
     auto generate = [&](const int32_t * ref, int books, int frames) {
         return omnivoice_generate(ctx, "hi", nullptr, ref ? "hi" : nullptr, ref, books, frames,
                 nullptr, params, &out, &C, &T);
@@ -153,6 +156,10 @@ int main() {
     params.guidance_scale = 0;
     params.class_temperature = 1;
     CHECK(generate(nullptr, 0, 0) == 0 && T == 1 && out[0] < 20 && out[1] < 20);
+    omnivoice_free_ref_tokens(out);
+    params.duration = 4.2f;
+    params.num_step = 1;
+    CHECK(generate(nullptr, 0, 0) == 0 && T == 105);
     omnivoice_free_ref_tokens(out);
     params.duration = 0;
     params.speed = 2;
