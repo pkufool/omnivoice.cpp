@@ -18,9 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: compiler-control, runner: windows-2022, toolset: '14.29' }
-          # nvcc 11.8 supports the v142 toolset installed alongside VS 2022.
-          - { platform: windows-amd64-cu11, runner: windows-2022, variant: cu11, toolset: '14.29' }
+          - { platform: compiler-control, runner: windows-2022, toolset: '14.38' }
+          - { platform: windows-amd64-cu11, runner: windows-2022, variant: cu11, toolset: '14.38' }
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +50,21 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      # The current VS 2022 toolset is too new for nvcc 11.8. The preinstalled
+      # v142 toolset crashes in CPU synthesis even without the CUDA backend.
+      - name: Install MSVC 14.38 for CUDA 11.8
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $vs = & "$installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!(Test-Path "$vs\VC\Tools\MSVC\14.38.*")) {
+            $component = 'Microsoft.VisualStudio.Component.VC.14.38.17.8.x86.x64'
+            $argsList = "modify --installPath `"$vs`" --add $component --quiet --norestart"
+            $process = Start-Process "$installer\setup.exe" -ArgumentList $argsList -Wait -PassThru
+            if ($process.ExitCode -notin 0,3010) { throw "MSVC install failed with code $($process.ExitCode)" }
+          }
 
       - name: Set up MSVC for Ninja
         if: runner.os == 'Windows'
