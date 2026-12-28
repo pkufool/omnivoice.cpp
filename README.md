@@ -55,7 +55,7 @@ cmake --build build-gpu --target omnivoice-cli -j
     --language en -t "I could hear the birds singing outside my window." -o speech.wav
 ```
 
-For CUDA 11.8, the wheel builds use GCC 11 on Linux and MSVC 14.38 on Windows. Add `-DCMAKE_CUDA_ARCHITECTURES=75-virtual` to the configure command to match the wheels on GPUs with compute capability 7.5 or newer. This avoids a Linux build failure when ggml targets Hopper and calls device functions missing from CUDA 11.8.
+For CUDA 11.8, the wheel builds use GCC 11 on Linux and MSVC 14.38 on Windows. To match the wheels, add `"-DCMAKE_CUDA_ARCHITECTURES=52-virtual;75-virtual" -DGGML_CUDA_FA_QUANTS=f16-f16` to the configure command. The explicit targets avoid Hopper device functions missing from CUDA 11.8. Limiting flash attention to the key and value types used by OmniVoice keeps the wheel smaller and still allows quantized model weights.
 
 The default `--backend auto` tries **Metal on macOS, CUDA on NVIDIA GPUs, then Vulkan**. It selects the first visible device that supports the model's attention operation and initializes successfully. If none qualifies, it uses the CPU. The CLI reports the selected device, such as `Metal MTL0`, `CUDA0`, `Vulkan0` or `CPU`. The weights and each inference graph must fit on that device.
 
@@ -222,13 +222,21 @@ Linux x86-64 and Windows x64 also have separate GPU artifacts. **Install one var
 | Artifact suffix | Distribution | GPU support |
 | --- | --- | --- |
 | None | `omnivoice-cpp` | Metal on macOS |
-| `-cu11` | `omnivoice-cpp-cu11` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 11.8 PTX |
+| `-cu11` | `omnivoice-cpp-cu11` | NVIDIA compute capability 5.2+ (including Maxwell `sm_52`) with a driver supporting CUDA 11.8 PTX |
 | `-cu12` | `omnivoice-cpp-cu12` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 12.8 PTX |
 | `-vulkan` | `omnivoice-cpp-vulkan` | Vulkan with a compatible GPU driver |
 
-Check the CUDA version reported by `nvidia-smi`. Use `cu12` for CUDA 12.8 or newer (including 13.x), or `cu11` for CUDA 11.8 through 12.7. Both wheels ship PTX, which the driver compiles at runtime. [Older drivers may lack the required PTX support](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html). The smaller `cu11` build targets compute capability 7.5. The `cu12` build adds specialized kernels for 8.0 and 9.0. Pip installs the matching CUDA runtime and cuBLAS. You don't need a system CUDA Toolkit to use a wheel.
+Check both the GPU's compute capability and the CUDA version reported by `nvidia-smi`. For compute capability 5.2 through 7.2, choose `cu11` even if the driver supports CUDA 12.8. For 7.5 or newer, prefer `cu12` with CUDA 12.8 or newer (including 13.x) and use `cu11` with CUDA 11.8 through 12.7.
 
-`python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU. CI checks which backends were compiled and runs CPU synthesis. GPU inference needs a compatible device.
+The driver compiles PTX at runtime. `cu11` includes targets 5.2 and 7.5, while `cu12` includes 7.5, 8.0 and 9.0. [Older drivers may lack the required PTX support](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html). Pip installs the matching CUDA runtime and cuBLAS. You don't need a system CUDA Toolkit to use a wheel.
+
+`python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU.
+
+CI runs synthesis on CPU, checks both PTX targets in each `cu11` wheel and assembles the Maxwell kernels offline on each OS. To test inference on your GPU, require CUDA and check that the CLI reports a device such as `CUDA0`.
+
+```sh
+omnivoice-cli -m models/omnivoice.bin --backend cuda --language en -t "Hello from Maxwell." -o maxwell.wav
+```
 
 Pushing a `v*` tag or updating the `ci/wheels` branch starts a build. You can also use **Actions → Python wheels → Run workflow**. Before upload, CI installs each wheel, checks both commands and compares the CLI's WAV with the Python API's output on a small synthetic model. The workflow stores artifacts on GitHub and does not publish to PyPI.
 
