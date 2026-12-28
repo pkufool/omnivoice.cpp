@@ -19,6 +19,8 @@ jobs:
       matrix:
         include:
           - { platform: linux-x86_64-cu11, runner: ubuntu-24.04, variant: cu11 }
+          # nvcc 11.8 supports the v142 toolset installed alongside VS 2022.
+          - { platform: windows-amd64-cu11, runner: windows-2022, variant: cu11, toolset: '14.29' }
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +55,8 @@ jobs:
       - name: Set up MSVC for Ninja
         if: runner.os == 'Windows' && matrix.variant
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          toolset: ${{ matrix.toolset }}
 
       - name: Configure GPU package
         if: matrix.variant
@@ -65,6 +69,7 @@ jobs:
         run: |
           python -m pip install cibuildwheel==4.4.0
           python -m cibuildwheel --output-dir wheelhouse 2>&1 | tee "$RUNNER_TEMP/wheels.log"
+          du -h wheelhouse/*.whl >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report build errors
         if: failure()

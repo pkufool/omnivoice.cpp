@@ -28,23 +28,23 @@ install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
 """
 
     if variant in ("cu11", "cu12"):
-        architectures = "75-virtual;80-virtual;90-virtual"
         if variant == "cu11":
             version = "11.8.0"
+            # One PTX target keeps the 11.8 wheels below PyPI's default size
+            # limit and avoids Hopper PDL intrinsics missing from nvcc 11.8.
+            architectures = "75-virtual"
             project["dependencies"] += [
                 "nvidia-cuda-runtime-cu11==11.8.89",
                 "nvidia-cublas-cu11==11.11.3.6",
             ]
             if not windows:
-                # ggml enables Hopper PDL on Linux, but nvcc 11.8 lacks the
-                # device intrinsics. Newer GPUs can JIT the compute_80 PTX.
-                architectures = "75-virtual;80-virtual"
                 # The default manylinux compiler is too new for nvcc 11.8.
                 linux["before-all"] += "dnf install -y gcc-toolset-11-gcc-c++\n"
                 gcc = "/opt/rh/gcc-toolset-11/root/usr/bin"
                 cibw["environment"].update(CC=f"{gcc}/gcc", CXX=f"{gcc}/g++", CUDAHOSTCXX=f"{gcc}/g++")
         else:
             version = "12.8.1"
+            architectures = "75-virtual;80-virtual;90-virtual"
             project["dependencies"] += [
                 "nvidia-cuda-runtime-cu12>=12.8.90,<13",
                 "nvidia-cublas-cu12>=12.8.4.1,<13",
