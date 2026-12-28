@@ -220,8 +220,11 @@ Linux x86-64 和 Windows x64 还可选择单独的 GPU 构建产物。**每个�
 | 构建产物后缀 | 包名 | GPU 支持 |
 | --- | --- | --- |
 | 无 | `omnivoice-cpp` | macOS 支持 Metal |
-| `-cu12` | `omnivoice-cpp-cu12` | NVIDIA 计算能力 7.5 及以上，驱动需支持 CUDA 12.8 PTX。pip 会安装 CUDA 12 运行库和 cuBLAS。 |
+| `-cu11` | `omnivoice-cpp-cu11` | NVIDIA 计算能力 7.5 及以上，驱动需支持 CUDA 11.8 PTX。 |
+| `-cu12` | `omnivoice-cpp-cu12` | NVIDIA 计算能力 7.5 及以上，驱动需支持 CUDA 12.8 PTX。 |
 | `-vulkan` | `omnivoice-cpp-vulkan` | 需要兼容的 Vulkan 显卡驱动 |
+
+请根据 `nvidia-smi` 显示的驱动支持的 CUDA 版本选择 wheel。CUDA 12.8 及以上（包括 13.x）推荐使用 `cu12`，CUDA 11.8 至 12.7 推荐使用 `cu11`。两个版本都包含 PTX 代码，需要驱动在运行时编译。[旧驱动可能无法编译对应版本的 PTX](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)。pip 会自动安装匹配的 CUDA 运行库和 cuBLAS，无需在系统中另行安装 CUDA Toolkit。
 
 运行 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` 可查看已编译的后端，`model.backend` 则显示实际选中的设备。需要指定 GPU 时，传入 `backend="cuda"` 或 `backend="vulkan"`。默认的 `auto` 模式可回退到 CPU。CI 会检查已编译的后端并测试 CPU 语音合成，验证 GPU 推理还需要兼容的设备。
 

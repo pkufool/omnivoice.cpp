@@ -28,6 +28,7 @@ install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
 """
 
     if variant in ("cu11", "cu12"):
+        architectures = "75-virtual;80-virtual;90-virtual"
         if variant == "cu11":
             version = "11.8.0"
             project["dependencies"] += [
@@ -35,6 +36,9 @@ install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
                 "nvidia-cublas-cu11==11.11.3.6",
             ]
             if not windows:
+                # ggml enables Hopper PDL on Linux, but nvcc 11.8 lacks the
+                # device intrinsics. Newer GPUs can JIT the compute_80 PTX.
+                architectures = "75-virtual;80-virtual"
                 # The default manylinux compiler is too new for nvcc 11.8.
                 linux["before-all"] += "dnf install -y gcc-toolset-11-gcc-c++\n"
                 gcc = "/opt/rh/gcc-toolset-11/root/usr/bin"
@@ -47,7 +51,7 @@ install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
             ]
         cmake.update(GGML_CUDA="ON", GGML_CUDA_NO_VMM="ON", GGML_CUDA_NCCL="OFF",
                      OMNIVOICE_PYTHON_CUDA_RUNTIME="ON",
-                     CMAKE_CUDA_ARCHITECTURES="75-virtual;80-virtual;90-virtual")
+                     CMAKE_CUDA_ARCHITECTURES=architectures)
         # Let pip supply the runtime libraries. Never bundle the GPU driver.
         major = version.split(".")[0]
         cudart = "11.0" if major == "11" else major
