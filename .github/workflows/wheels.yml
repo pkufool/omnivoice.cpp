@@ -24,7 +24,8 @@ jobs:
           - { platform: macos-x86_64, runner: macos-15-intel }
           - { platform: windows-amd64, runner: windows-2025 }
           - { platform: linux-x86_64-cu12, runner: ubuntu-24.04, variant: cu12 }
-          - { platform: windows-amd64-cu12, runner: windows-2025, variant: cu12 }
+          # CUDA 12.8 requires the VS 2022 toolchain (MSVC < 19.50).
+          - { platform: windows-amd64-cu12, runner: windows-2022, variant: cu12 }
           - { platform: linux-x86_64-vulkan, runner: ubuntu-24.04, variant: vulkan }
           - { platform: windows-amd64-vulkan, runner: windows-2025, variant: vulkan }
 
@@ -65,7 +66,7 @@ jobs:
       - name: Configure GPU package
         if: matrix.variant
         run: |
-          python -m pip install tomli-w==1.2.0
+          python -m pip install tomli-w==1.2.0 ninja==1.13.2
           python .github/wheels/configure.py ${{ matrix.variant }}
 
       - name: Build, repair and test installed wheels

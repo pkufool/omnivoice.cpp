@@ -20,7 +20,12 @@ def configure(config, variant, windows):
     cibw["environment"] = {"CMAKE_BUILD_PARALLEL_LEVEL": "3", "CMAKE_GENERATOR": "Ninja"}
     linux = cibw["linux"]
     win = cibw["windows"]
-    linux["before-all"] = "set -e\n" + linux["before-all"]
+    # Shaderc and vulkan-shaders-gen cache Ninja's absolute path. It must
+    # survive the deletion of each Python version's isolated build environment.
+    linux["before-all"] = "set -e\n" + linux["before-all"] + """
+python -m pip install --target /opt/wheel-tools ninja==1.13.2
+install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
+"""
 
     if variant == "cu12":
         project["dependencies"] += [
