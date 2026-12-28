@@ -202,6 +202,16 @@ python -m pip install ./omnivoice_cpp-0.1.0-cp312-cp312-win_amd64.whl
 
 [构建工作流](.github/workflows/wheels.yml) 支持标准版 CPython 3.9–3.15，覆盖 Linux（glibc 2.28 及以上，x86-64 和 Arm64）、macOS 15 及以上（Apple 芯片和 Intel）以及 Windows x64。所有 wheel 都包含 CPU 后端、ggml 和 ICU，macOS 版本还包含 Metal。模型权重需要另行下载或[转换](#转换模型)。
 
+Linux x86-64 和 Windows x64 还可选择单独的 GPU 构建产物。**每个虚拟环境只安装一种版本**，因为它们都使用 `import omnivoice_cpp`。用 `pip install` 安装选中的 wheel 文件，依赖库会自动安装。
+
+| 构建产物后缀 | 包名 | GPU 支持 |
+| --- | --- | --- |
+| 无 | `omnivoice-cpp` | macOS 支持 Metal |
+| `-cu12` | `omnivoice-cpp-cu12` | NVIDIA 计算能力 7.5 及以上，驱动需支持 CUDA 12.8 PTX。pip 会安装 CUDA 12 运行库和 cuBLAS。 |
+| `-vulkan` | `omnivoice-cpp-vulkan` | 需要兼容的 Vulkan 显卡驱动 |
+
+运行 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` 可查看已编译的后端，`model.backend` 则显示实际选中的设备。需要指定 GPU 时，传入 `backend="cuda"` 或 `backend="vulkan"`。默认的 `auto` 模式可回退到 CPU。CI 会检查已编译的后端并测试 CPU 语音合成，验证 GPU 推理还需要兼容的设备。
+
 推送 `v*` 标签或更新 `ci/wheels` 分支会触发构建。工作流合入默认分支后，也可以在 **Actions → Python wheels → Run workflow** 手动启动。每个 wheel 在上传前都会安装到独立环境中，并用小型合成模型测试语音合成。构建产物保存在 GitHub，工作流不会发布到 PyPI。
 
 ### 从源码编译

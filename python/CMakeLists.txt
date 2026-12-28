@@ -7,5 +7,26 @@ find_package(pybind11 2.13 CONFIG REQUIRED HINTS "${pybind11_cmake_dir}")
 
 pybind11_add_module(omnivoice_cpp MODULE bindings.cpp)
 target_link_libraries(omnivoice_cpp PRIVATE omnivoice)
-install(TARGETS omnivoice_cpp LIBRARY DESTINATION . COMPONENT python)
-install(FILES omnivoice_cpp.pyi DESTINATION . COMPONENT python)
+
+option(OMNIVOICE_PYTHON_CUDA_RUNTIME "Load CUDA runtime libraries from NVIDIA Python packages" OFF)
+if (OMNIVOICE_PYTHON_CUDA_RUNTIME)
+    if (NOT TARGET ggml-cuda)
+        message(FATAL_ERROR "The cu12 wheel requires the ggml CUDA backend")
+    endif()
+    install(TARGETS omnivoice_cpp LIBRARY DESTINATION omnivoice_cpp COMPONENT python)
+    install(FILES cuda/__init__.py cuda/py.typed DESTINATION omnivoice_cpp COMPONENT python)
+    install(FILES omnivoice_cpp.pyi DESTINATION omnivoice_cpp RENAME __init__.pyi COMPONENT python)
+else()
+    install(TARGETS omnivoice_cpp LIBRARY DESTINATION . COMPONENT python)
+    install(FILES omnivoice_cpp.pyi DESTINATION . COMPONENT python)
+endif()
+
+if (GGML_VULKAN AND NOT GGML_VULKAN_SHADERC_SOURCE_DIR AND SKBUILD)
+    foreach(dep IN ITEMS shaderc glslang spirv-tools spirv-headers)
+        set(dep_dir "${CMAKE_BINARY_DIR}/vk-shaderc/_deps/${dep}-src")
+        install(FILES "${dep_dir}/LICENSE" "${dep_dir}/LICENSE.txt"
+                DESTINATION "omnivoice_cpp.licenses/${dep}" COMPONENT python OPTIONAL)
+        install(DIRECTORY "${dep_dir}/LICENSES"
+                DESTINATION "omnivoice_cpp.licenses/${dep}" COMPONENT python OPTIONAL)
+    endforeach()
+endif()

@@ -202,6 +202,16 @@ python -m pip install ./omnivoice_cpp-0.1.0-cp312-cp312-win_amd64.whl
 
 The [workflow](.github/workflows/wheels.yml) builds regular CPython 3.9–3.15 wheels for Linux (glibc 2.28+, x86-64 and Arm64), macOS 15+ (Apple Silicon and Intel) and Windows x64. All include the CPU backend, ggml and ICU. macOS wheels also include Metal. Download or [convert the model](#convert-the-model) separately.
 
+Linux x86-64 and Windows x64 also have separate GPU artifacts. **Install one variant per virtual environment.** They all provide `import omnivoice_cpp`. Use `pip install` with the chosen wheel file and let pip resolve its dependencies.
+
+| Artifact suffix | Distribution | GPU support |
+| --- | --- | --- |
+| None | `omnivoice-cpp` | Metal on macOS |
+| `-cu12` | `omnivoice-cpp-cu12` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 12.8 PTX. Pip installs CUDA 12 runtime and cuBLAS libraries. |
+| `-vulkan` | `omnivoice-cpp-vulkan` | Vulkan with a compatible GPU driver |
+
+`python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU. CI checks which backends were compiled and runs CPU synthesis. GPU inference needs a compatible device.
+
 Pushing a `v*` tag or updating the `ci/wheels` branch starts a build. Once the workflow is on the default branch, you can also use **Actions → Python wheels → Run workflow**. Each wheel is installed and tested with a small synthetic model before upload. The workflow stores artifacts on GitHub and does not publish to PyPI.
 
 ### Build from source

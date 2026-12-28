@@ -9,6 +9,8 @@ _Path = Union[str, PathLike[str]]
 _Reference = Union[_Path, Tuple[ArrayLike, int]]
 _Backend = Literal["auto", "cpu", "gpu", "metal", "cuda", "vulkan"]
 
+compiled_backends: Tuple[str, ...]
+
 class VoiceClonePrompt:
     @property
     def ref_text(self) -> str: ...

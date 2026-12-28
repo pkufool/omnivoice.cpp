@@ -14,7 +14,14 @@ except ImportError:
 # CTest passes the build directory. Wheel tests use the installed extension.
 if len(sys.argv) > 1:
     sys.path.insert(0, sys.argv[1])
-from omnivoice_cpp import OmniVoice, VoiceClonePrompt, save_wav
+from omnivoice_cpp import OmniVoice, VoiceClonePrompt, compiled_backends, save_wav
+
+if len(sys.argv) == 1:
+    from importlib.metadata import version
+    expected = {("cpu", "cuda"): "omnivoice-cpp-cu12",
+                ("cpu", "vulkan"): "omnivoice-cpp-vulkan",
+                ("cpu", "metal") if sys.platform == "darwin" else ("cpu",): "omnivoice-cpp"}
+    print(compiled_backends, version(expected[compiled_backends]))
 
 
 def synthesis(root):

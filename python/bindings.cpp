@@ -188,6 +188,18 @@ public:
 
 PYBIND11_MODULE(omnivoice_cpp, m) {
     m.doc() = "OmniVoice speech synthesis and voice cloning with ggml.";
+    m.attr("compiled_backends") = py::make_tuple(
+        "cpu"
+#ifdef GGML_USE_METAL
+        , "metal"
+#endif
+#ifdef GGML_USE_CUDA
+        , "cuda"
+#endif
+#ifdef GGML_USE_VULKAN
+        , "vulkan"
+#endif
+    );
 #ifndef GGML_SHARED
     // The wheel has a private copy of ggml. Keep its per-kernel logs quiet.
     ggml_log_set([](ggml_log_level level, const char * message, void *) {
