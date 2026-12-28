@@ -18,16 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x86_64, runner: ubuntu-24.04 }
-          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
-          - { platform: macos-arm64, runner: macos-15 }
-          - { platform: macos-x86_64, runner: macos-15-intel }
-          - { platform: windows-amd64, runner: windows-2025 }
-          - { platform: linux-x86_64-cu12, runner: ubuntu-24.04, variant: cu12 }
-          # CUDA 12.8 requires the VS 2022 toolchain (MSVC < 19.50).
-          - { platform: windows-amd64-cu12, runner: windows-2022, variant: cu12 }
-          - { platform: linux-x86_64-vulkan, runner: ubuntu-24.04, variant: vulkan }
-          - { platform: windows-amd64-vulkan, runner: windows-2025, variant: vulkan }
+          - { platform: linux-x86_64-cu11, runner: ubuntu-24.04, variant: cu11 }
+          # nvcc 11.8 supports the v142 toolset installed alongside VS 2022.
+          - { platform: windows-amd64-cu11, runner: windows-2022, variant: cu11, toolset: '14.29' }
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,6 +55,8 @@ jobs:
       - name: Set up MSVC for Ninja
         if: runner.os == 'Windows' && matrix.variant
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          toolset: ${{ matrix.toolset }}
 
       - name: Configure GPU package
         if: matrix.variant
