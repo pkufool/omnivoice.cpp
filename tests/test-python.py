@@ -16,6 +16,12 @@ except ImportError:
 installed = len(sys.argv) == 1
 if not installed:
     sys.path.insert(0, sys.argv[1])
+def trace_step(frame, event, arg):
+    if event == "line" and frame.f_code.co_filename == __file__:
+        print("Last test:", frame.f_lineno, flush=True)
+    return trace_step
+
+sys.settrace(trace_step)
 from omnivoice_cpp import OmniVoice, VoiceClonePrompt, compiled_backends, save_wav
 
 if installed:

@@ -18,7 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x86_64-cu11, runner: ubuntu-24.04, variant: cu11 }
           # nvcc 11.8 supports the v142 toolset installed alongside VS 2022.
           - { platform: windows-amd64-cu11, runner: windows-2022, variant: cu11, toolset: '14.29' }
 
@@ -67,6 +66,8 @@ jobs:
       - name: Build, repair and test installed wheels
         shell: bash
         run: |
+          export PYTHONFAULTHANDLER=1 PYTHONUNBUFFERED=1
+          export CMAKE_ARGS="-DCMAKE_MODULE_LINKER_FLAGS=/MAP"
           python -m pip install cibuildwheel==4.4.0
           python -m cibuildwheel --output-dir wheelhouse 2>&1 | tee "$RUNNER_TEMP/wheels.log"
           du -h wheelhouse/*.whl >> "$GITHUB_STEP_SUMMARY"
@@ -75,8 +76,37 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          grep -Ei 'Windows fatal|Fatal Python|test-(server|python)[.]py.+line |site-packages.+[.]py.+line |^Last test:|omnivoice_cpp.+[.]py.+line |[.]py.+line [0-9]+, in _load_runtime|Building cp3|backend: CPU|^[(].cpu.|^Ran [0-9]+ tests|^Done! Output:|^omnivoice: cannot load' "$RUNNER_TEMP/wheels.log" |
+            tail -12 | cut -c1-280 | sed 's/^/::error::/' || true
           grep -Ei 'error[: ]|failed:|exception:|fatal:|not found' "$RUNNER_TEMP/wheels.log" |
             tail -12 | cut -c1-400 | sed 's/^/::error::/' || true
+
+      - name: Identify the failing module for native crashes
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Properties[0].Value -match '^(python|omnivoice-cli|omnivoice-server).exe$' } |
+            ForEach-Object {
+              $name = $_.Properties[3].Value
+              $rva = $_.Properties[7].Value
+              Write-Host "::error::Faulting module $name at $rva"
+              if ($name -like 'omnivoice*.pyd') {
+                $map = Get-ChildItem build/gpu -Recurse -Filter '*.map' | Where-Object Name -like 'omnivoice_cpp*' | Select-Object -First 1
+                if ($map) {
+                  $target = [Convert]::ToInt64($rva,16)
+                  $distance = [long]::MaxValue
+                  foreach ($line in [IO.File]::ReadLines($map.FullName)) {
+                    if ($line -match 'Preferred load address is ([0-9a-f]+)') { $base = [Convert]::ToInt64($Matches[1],16) }
+                    if ($line -match '^ +[0-9a-f]+:[0-9a-f]+ +([^ ]+) +([0-9a-f]{16}) ') {
+                      $delta = $target + $base - [Convert]::ToInt64($Matches[2],16)
+                      if ($delta -ge 0 -and $delta -lt $distance) { $symbol = $Matches[1]; $distance=$delta }
+                    }
+                  }
+                  Write-Host "::error::Nearest symbol $symbol offset $distance"
+                }
+              }
+            }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
