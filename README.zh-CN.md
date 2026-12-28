@@ -4,9 +4,9 @@
 
 用 C++17 在本地运行 [OmniVoice](https://github.com/k2-fsa/OmniVoice)。输入 UTF-8 文本，即可生成 **24 kHz、单声道、16 位 PCM 格式的 WAV 文件**。同一个命令行程序支持自动选择音色、用文字描述音色，以及通过参考录音克隆音色。
 
-推理使用 [ggml](https://github.com/ggml-org/ggml) 和 ICU，支持 CPU 以及 [Metal](#apple-gpumetal)、[CUDA 和 Vulkan](#cuda-和-vulkan) GPU 后端。模型转换完成后，命令行程序可以离线合成语音，无需 Python 或 PyTorch。可选的 [Python 接口](#python) 使用同一套原生推理引擎。
+推理使用 [ggml](https://github.com/ggml-org/ggml) 和 ICU，支持 CPU 以及 [Metal](#apple-gpumetal)、[CUDA 和 Vulkan](#cuda-和-vulkan) GPU 后端。模型转换完成后，用 CMake 编译的独立命令行程序可以离线合成语音，无需 Python 或 PyTorch。[Python 包](#python) 包含命令行程序、[HTTP 服务](#http-服务) 和 Python 接口，三者共用同一套原生推理引擎。
 
-[编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [Python](#python) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
+[编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [Python](#python) · [HTTP 服务](#http-服务) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
 
 ## 编译
 
@@ -129,6 +129,8 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 ## 合成语音
 
+如果已[安装 wheel](#python)，请激活对应的虚拟环境，把下方示例中的 `./build/bin/omnivoice-cli` 换成 `omnivoice-cli`。
+
 ### Apple GPU（Metal）
 
 在 macOS 上，`--backend auto` 优先尝试 Metal。如果 Metal 不可用，程序会依次尝试 [CUDA 和 Vulkan](#cuda-和-vulkan)，最后回退到 CPU。
@@ -192,15 +194,26 @@ ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能�
 
 ## Python
 
+每个 wheel 都提供 `omnivoice_cpp` 模块以及 **`omnivoice-cli`** 和 **`omnivoice-server`** 两个命令。pip 会自动安装 NumPy、aiohttp 和 Pydantic。两个命令都由当前环境的 Python 解释器启动，共用一个原生扩展。`omnivoice-cli` 与独立程序使用同一份 C++ 代码，支持相同的[命令行参数](#命令行参数)。
+
 ### 从 GitHub Actions 安装 wheel
 
 打开一次成功的 [Python wheels 构建](https://github.com/pkufool/omnivoice.cpp/actions/workflows/wheels.yml)，下载对应平台的 `wheels-<platform>` 构建产物并解压。激活虚拟环境后，选择与 CPython 版本匹配的文件。例如，在 Windows x64 上使用 Python 3.12 时，在解压目录中运行以下命令。
 
 ```sh
 python -m pip install ./omnivoice_cpp-0.1.0-cp312-cp312-win_amd64.whl
+omnivoice-cli --help
+omnivoice-server --help
 ```
 
 [构建工作流](.github/workflows/wheels.yml) 支持标准版 CPython 3.9–3.15，覆盖 Linux（glibc 2.28 及以上，x86-64 和 Arm64）、macOS 15 及以上（Apple 芯片和 Intel）以及 Windows x64。所有 wheel 都包含 CPU 后端、ggml 和 ICU，macOS 版本还包含 Metal。模型权重需要另行下载或[转换](#转换模型)。
+
+准备好转换后的模型，即可在已激活的虚拟环境中生成 WAV 文件或启动 [HTTP 服务](#http-服务)。
+
+```sh
+omnivoice-cli -m models/omnivoice.bin -t "你好，欢迎使用语音合成。" --language zh -o hello.wav
+omnivoice-server models/omnivoice.bin --port 8000
+```
 
 Linux x86-64 和 Windows x64 还可选择单独的 GPU 构建产物。**每个虚拟环境只安装一种版本**，因为它们都使用 `import omnivoice_cpp`。用 `pip install` 安装选中的 wheel 文件，依赖库会自动安装。
 
@@ -212,7 +225,7 @@ Linux x86-64 和 Windows x64 还可选择单独的 GPU 构建产物。**每个�
 
 运行 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` 可查看已编译的后端，`model.backend` 则显示实际选中的设备。需要指定 GPU 时，传入 `backend="cuda"` 或 `backend="vulkan"`。默认的 `auto` 模式可回退到 CPU。CI 会检查已编译的后端并测试 CPU 语音合成，验证 GPU 推理还需要兼容的设备。
 
-推送 `v*` 标签或更新 `ci/wheels` 分支会触发构建。工作流合入默认分支后，也可以在 **Actions → Python wheels → Run workflow** 手动启动。每个 wheel 在上传前都会安装到独立环境中，并用小型合成模型测试语音合成。构建产物保存在 GitHub，工作流不会发布到 PyPI。
+推送 `v*` 标签或更新 `ci/wheels` 分支会触发构建，也可以在 **Actions → Python wheels → Run workflow** 手动启动。上传前，CI 会在独立环境中安装每个 wheel，检查两个命令能否运行，并用小型合成模型对比命令行程序与 Python 接口生成的 WAV 文件。构建产物保存在 GitHub，工作流不会发布到 PyPI。
 
 ### 从源码编译
 
@@ -222,7 +235,7 @@ Linux x86-64 和 Windows x64 还可选择单独的 GPU 构建产物。**每个�
 python -m pip install .
 ```
 
-安装时会编译 [pybind11 扩展](python/bindings.cpp) 并安装 NumPy。生成的 wheel 包含原生推理引擎和 ggml，运行时使用系统 ICU 库，与命令行程序共用[转换后的模型](#转换模型)。macOS 默认启用 Metal。若要使用 CUDA 或 Vulkan，请在 pip 命令后添加 `-Ccmake.define.GGML_CUDA=ON` 或 `-Ccmake.define.GGML_VULKAN=ON`。Python 扩展使用独立的 CMake 构建配置。
+安装时会编译 [pybind11 扩展](python/bindings.cpp) 并安装这两个命令。本地生成的 wheel 包含原生推理引擎和 ggml，运行时使用系统 ICU 库，与命令行程序共用[转换后的模型](#转换模型)。macOS 默认启用 Metal。若要使用 CUDA 或 Vulkan，请在 pip 命令后添加 `-Ccmake.define.GGML_CUDA=ON` 或 `-Ccmake.define.GGML_VULKAN=ON`。Python 扩展使用独立的 CMake 构建配置。
 
 ### 在 Python 中合成语音
 
@@ -259,6 +272,61 @@ python examples/python/synthesize.py models/omnivoice.bin
 python examples/python/clone_voice.py models/omnivoice.bin speech.wav \
     "The morning sun was just beginning to shine through the trees."
 ```
+
+## HTTP 服务
+
+[安装 Python 包](#python) 后，指定转换好的模型文件即可启动服务。
+
+```sh
+omnivoice-server models/omnivoice.bin --backend auto --workers 2 --queue-size 32
+```
+
+[asyncio 服务](python/omnivoice_server.py) 默认监听 `127.0.0.1:8000`，可通过 `--host` 和 `--port` 修改地址。服务未内置身份验证或 TLS，请在可信网络内运行，或通过带身份验证的 HTTPS 反向代理对外提供服务。
+
+在另一个终端中检查服务状态并请求合成。请求成功后，服务会返回完整的 24 kHz 单声道 PCM16 WAV 文件。
+
+```sh
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"早上好，欢迎回来。","language":"zh","num_step":8}' -o greeting.wav
+```
+
+### 音色与请求参数
+
+多次使用同一个音色时，请选择包含编码器的模型，在启动时用 `--voice 名称 WAV文件 参考文本` 注册音色。可重复指定该参数。每个音色只在启动时编码一次，所有工作线程共享编码结果。
+
+```sh
+omnivoice-server models/omnivoice.bin --voice host reference-zh.wav \
+  "清晨的阳光穿过树叶，照在窗前的书桌上。"
+```
+
+向同一接口发送 `{"text":"欢迎回来。","voice":"host"}` 即可使用已注册的音色。单次克隆可通过 `ref_audio` 传入 Base64 编码的 PCM16 WAV 文件内容，并通过可选的 `ref_text` 提供转写文本。录音需为单声道或双声道，采样率 8–48 kHz，时长 0.04–15 秒。服务不会打开客户端指定的本地路径。`voice` 与 `ref_audio` 只能选一个。
+
+| JSON 字段 | 说明 |
+| --- | --- |
+| `text` 或 `input` | 必填，1–500 个字符。 |
+| `language`、`instruct` | 可选的语言代码和音色描述。 |
+| `num_step` | 1–64，HTTP 服务默认为 8 步。增加步数会延长推理时间。 |
+| `duration`、`speed` | 时长单位为秒，默认为 0，表示自动估算。语速范围为 0.5–2，仅在自动估算时生效。 |
+| `guidance_scale`、`denoise` | 引导强度为 0–20，默认值为 2。参考音频降噪默认为 true。 |
+| `model`、`response_format` | 可选，分别只接受 `"omnivoice"` 和 `"wav"`。 |
+
+服务接受未压缩的 JSON，请求体上限为 2 MiB。字段无效时返回 HTTP 400，请求体过大时返回 413。`--max-duration` 默认限制输出为 30 秒，在生成前同时检查指定时长和自动估算的时长。直接使用 Python 接口时也可以传入 `generate(..., max_duration=30)`。
+
+### 并发和压测
+
+事件循环负责 HTTP 请求，工作线程负责推理和 WAV 编码。`--workers` 默认为 1，每增加一个工作线程都会额外加载一份模型。建议先用一个工作线程检查内存或显存占用，再逐步增加。CPU 模式下，`--threads` 设置**每份模型**的 ggml 推理线程数，默认为 4。两个工作线程各用四个推理线程时，合计可用八个 CPU 线程。
+
+`GET /health` 返回后端设备、运行和等待中的请求数、队列容量、编码器状态和音色名称。服务最多接纳 `workers + queue_size` 个请求，正在上传请求体的连接也计入其中。默认允许额外排队 32 个请求，等待工作线程的超时时间为 30 秒。队列已满或超过 `--queue-timeout` 时，服务返回 HTTP 503 和 `Retry-After: 1`。建议客户端重试时采用带随机延迟的退避策略。客户端断开后，排队中的请求会退出队列，已经开始的原生推理会在完成后释放工作线程。
+
+在仓库根目录运行[异步客户端](examples/python/http_client.py)进行压测。输出包括每秒完成的请求数、p95 延迟、服务繁忙的响应数和整体 RTF（总耗时除以生成音频的总时长）。
+
+```sh
+python examples/python/http_client.py --requests 16 --concurrency 8 --output first.wav
+```
+
+在 M4 Pro 上使用 Q8_0 主模型和 F16 Higgs 编解码器，预热后用两个 Metal 工作线程同时接收 128 个请求，每个请求生成 1 秒音频、迭代 8 步，全部完成耗时 26.35 秒，整体 RTF 为 0.206。服务端参数为 `--workers 2 --queue-size 126 --queue-timeout 60`，客户端参数为 `--requests 128 --concurrency 128`。增加队列容量有助于应对突发流量，也会延长队尾请求的等待时间。对延迟敏感的场景建议使用较短的队列。
 
 ## 命令行参数
 
@@ -415,6 +483,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 测试 Python 扩展时，请在指定的 Python 环境中安装 `pybind11`、`numpy` 和 `safetensors`，并在配置命令中添加 `-DOMNIVOICE_BUILD_PYTHON=ON`（需要 CMake 3.18 或更高版本）。`python-synthesis` 使用本地生成的小模型。将 `OMNIVOICE_TEST_MODEL` 指向完整模型还可以启用 `python-cloning`。
+
+安装 `aiohttp` 和 `pydantic` 后，`python-server` 还会在本机回环地址上测试并发合成、过载、客户端断开和服务关闭。直接测试已安装的 wheel 时，请额外安装 `safetensors`，然后运行 `python tests/test-python.py` 和 `python tests/test-server.py`。
 
 运行 GPU 集成测试时，请启用相应的 ggml 后端，并在配置时传入 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"`，再按需添加 `-DOMNIVOICE_TEST_METAL=ON`、`-DOMNIVOICE_TEST_CUDA=ON` 或 `-DOMNIVOICE_TEST_VULKAN=ON`。每项测试都会对比 CPU 和相应 GPU 后端的参考音频索引、单步预测和解码波形，并验证带参考音频的多步引导生成。`gpu-cli` 测试还会使用 `--backend gpu` 执行端到端语音合成。
 

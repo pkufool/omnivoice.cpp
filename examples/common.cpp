@@ -114,7 +114,8 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         fprintf(stderr, "error: --ref-text requires --ref-audio\n");
         return false;
     }
-    auto suffix = std::filesystem::path(params.output_path).extension().string();
+    const auto output = std::filesystem::u8path(params.output_path);
+    auto suffix = output.extension().u8string();
     for (char & ch : suffix) ch = char(std::tolower(static_cast<unsigned char>(ch)));
     if (suffix != ".wav") {
         fprintf(stderr, "error: --output must specify a .wav file\n");
@@ -123,7 +124,7 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
     auto same_file = [&](const std::string & input) {
         std::error_code ec;
         return !input.empty() && (input == params.output_path ||
-                std::filesystem::equivalent(input, params.output_path, ec));
+                std::filesystem::equivalent(std::filesystem::u8path(input), output, ec));
     };
     if (same_file(params.model_path) || same_file(params.ref_audio_path)) {
         fprintf(stderr, "error: output must differ from input files\n");

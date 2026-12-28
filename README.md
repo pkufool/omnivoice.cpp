@@ -4,9 +4,9 @@
 
 Generate speech locally from UTF-8 text with [OmniVoice](https://github.com/k2-fsa/OmniVoice). One C++17 command handles automatic voice selection, voice design and voice cloning. It writes a **24 kHz mono PCM16 WAV**. For cloning, add a reference WAV and its transcript.
 
-The runtime uses [ggml](https://github.com/ggml-org/ggml) and ICU. It runs on the CPU or a GPU through [Metal](#apple-gpu-metal), [CUDA or Vulkan](#cuda-and-vulkan). After conversion, the CLI runs offline without Python or PyTorch. The optional [Python bindings](#python) use the same native inference engine.
+The runtime uses [ggml](https://github.com/ggml-org/ggml) and ICU. It runs on the CPU or a GPU through [Metal](#apple-gpu-metal), [CUDA or Vulkan](#cuda-and-vulkan). After conversion, the standalone CMake CLI runs offline without Python or PyTorch. The [Python package](#python) includes the CLI, an [HTTP server](#http-service) and bindings for the same native engine.
 
-[Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [Python](#python) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
+[Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [Python](#python) · [HTTP service](#http-service) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
 
 ## Build
 
@@ -129,6 +129,8 @@ The converter reduces the precision of the decoder convolutions, HuBERT, the sem
 
 ## Generate speech
 
+If you [installed a wheel](#python), activate its environment and replace `./build/bin/omnivoice-cli` with `omnivoice-cli` in the examples below.
+
 ### Apple GPU (Metal)
 
 On macOS, `--backend auto` tries Metal first. If Metal is unavailable, it checks [CUDA and Vulkan](#cuda-and-vulkan) before falling back to CPU.
@@ -192,15 +194,26 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
 
 ## Python
 
+Every wheel installs the `omnivoice_cpp` module and two commands, **`omnivoice-cli`** and **`omnivoice-server`**. Pip installs NumPy, aiohttp and Pydantic automatically. Both commands use the wheel's Python interpreter and share one native extension. The CLI runs the same C++ code and accepts the same [options](#cli-options) as the standalone executable.
+
 ### Install a wheel from GitHub Actions
 
 Open a successful [Python wheels run](https://github.com/pkufool/omnivoice.cpp/actions/workflows/wheels.yml), download the `wheels-<platform>` artifact and unzip it. In your virtual environment, install the file matching your CPython version. For example, on Windows x64 with Python 3.12, run this from the extracted folder.
 
 ```sh
 python -m pip install ./omnivoice_cpp-0.1.0-cp312-cp312-win_amd64.whl
+omnivoice-cli --help
+omnivoice-server --help
 ```
 
 The [workflow](.github/workflows/wheels.yml) builds regular CPython 3.9–3.15 wheels for Linux (glibc 2.28+, x86-64 and Arm64), macOS 15+ (Apple Silicon and Intel) and Windows x64. All include the CPU backend, ggml and ICU. macOS wheels also include Metal. Download or [convert the model](#convert-the-model) separately.
+
+With a converted model, generate a WAV or start the [HTTP service](#http-service) from the activated environment.
+
+```sh
+omnivoice-cli -m models/omnivoice.bin -t "Hello from OmniVoice." --language en -o hello.wav
+omnivoice-server models/omnivoice.bin --port 8000
+```
 
 Linux x86-64 and Windows x64 also have separate GPU artifacts. **Install one variant per virtual environment.** They all provide `import omnivoice_cpp`. Use `pip install` with the chosen wheel file and let pip resolve its dependencies.
 
@@ -212,7 +225,7 @@ Linux x86-64 and Windows x64 also have separate GPU artifacts. **Install one var
 
 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU. CI checks which backends were compiled and runs CPU synthesis. GPU inference needs a compatible device.
 
-Pushing a `v*` tag or updating the `ci/wheels` branch starts a build. Once the workflow is on the default branch, you can also use **Actions → Python wheels → Run workflow**. Each wheel is installed and tested with a small synthetic model before upload. The workflow stores artifacts on GitHub and does not publish to PyPI.
+Pushing a `v*` tag or updating the `ci/wheels` branch starts a build. You can also use **Actions → Python wheels → Run workflow**. Before upload, CI installs each wheel, checks both commands and compares the CLI's WAV with the Python API's output on a small synthetic model. The workflow stores artifacts on GitHub and does not publish to PyPI.
 
 ### Build from source
 
@@ -222,7 +235,7 @@ From a checkout with the ggml submodule and [build dependencies](#build), use Py
 python -m pip install .
 ```
 
-This builds the [pybind11 extension](python/bindings.cpp) and installs NumPy. The wheel includes the native engine and ggml. It uses the system ICU libraries and the same [converted model](#convert-the-model) as the CLI. Metal is enabled by default on macOS. For CUDA or Vulkan, add `-Ccmake.define.GGML_CUDA=ON` or `-Ccmake.define.GGML_VULKAN=ON` to the pip command. The Python build has its own CMake configuration.
+This builds the [pybind11 extension](python/bindings.cpp) and installs both commands. The local wheel includes the native engine and ggml. It uses the system ICU libraries and the same [converted model](#convert-the-model) as the CLI. Metal is enabled by default on macOS. For CUDA or Vulkan, add `-Ccmake.define.GGML_CUDA=ON` or `-Ccmake.define.GGML_VULKAN=ON` to the pip command. The Python build has its own CMake configuration.
 
 ### Generate speech in Python
 
@@ -259,6 +272,61 @@ python examples/python/synthesize.py models/omnivoice.bin
 python examples/python/clone_voice.py models/omnivoice.bin speech.wav \
     "The morning sun was just beginning to shine through the trees."
 ```
+
+## HTTP service
+
+After [installing the Python package](#python), start the server with a converted model.
+
+```sh
+omnivoice-server models/omnivoice.bin --backend auto --workers 2 --queue-size 32
+```
+
+The [asyncio service](python/omnivoice_server.py) listens on `127.0.0.1:8000` by default. Use `--host` and `--port` to change the address. The service has no built-in authentication or TLS. Keep it on a trusted network or put it behind an authenticated HTTPS proxy.
+
+In another terminal, check readiness and request speech. Each successful response contains a complete 24 kHz mono PCM16 WAV.
+
+```sh
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Good morning.","language":"en","num_step":8}' -o greeting.wav
+```
+
+### Voices and request options
+
+For repeated cloning, use a model with the encoder and supply `--voice NAME WAV TRANSCRIPT` at startup. Repeat the option for more voices. Each prompt is encoded once and shared across the workers.
+
+```sh
+omnivoice-server models/omnivoice.bin --voice host speech.wav \
+  "The morning sun was just beginning to shine through the trees."
+```
+
+Send `{"text":"Welcome back.","voice":"host"}` to the same endpoint. For a one-off clone, send `ref_audio` as a base64-encoded PCM16 WAV with an optional `ref_text` transcript. The WAV must be mono or stereo, 8–48 kHz and 0.04–15 seconds long. The service accepts audio bytes only and never opens client-supplied paths. Choose either `voice` or `ref_audio`.
+
+| JSON field | Meaning |
+| --- | --- |
+| `text` or `input` | Required, 1–500 characters. |
+| `language`, `instruct` | Optional language code and voice description. |
+| `num_step` | 1–64, default 8 for HTTP. Higher values cost more inference time. |
+| `duration`, `speed` | Seconds, default 0 for estimation. Speed ranges from 0.5 to 2 and applies to estimates only. |
+| `guidance_scale`, `denoise` | Guidance from 0 to 20 (default 2) and reference denoising (default true). |
+| `model`, `response_format` | Optional, only `"omnivoice"` and `"wav"` are supported. |
+
+The server accepts uncompressed JSON up to 2 MiB. It rejects invalid fields with HTTP 400 and oversized bodies with 413. `--max-duration` defaults to 30 seconds and applies to fixed and estimated lengths before generation. Python callers can use the same guard with `generate(..., max_duration=30)`.
+
+### Concurrency and load testing
+
+The event loop handles HTTP while worker threads run inference and encode WAVs. Each `--workers` slot loads an independent copy of the model. Start with one (the default) and check memory before adding more. On CPU, `--threads` sets ggml threads **per worker** (default 4). Two workers with four threads each can use eight CPU threads.
+
+`GET /health` reports the selected devices, active and waiting counts, queue size, encoder availability and named voices. The service admits up to `workers + queue_size` requests, counting clients still sending their bodies. By default 32 extra requests can wait up to 30 seconds for a worker. A full queue or expired `--queue-timeout` returns HTTP 503 with `Retry-After: 1`. Use backoff with jitter when retrying. A disconnected waiting request leaves the queue. An active native call keeps its slot until it finishes.
+
+Run the [async client](examples/python/http_client.py) from the checkout to measure your deployment. It reports completed requests per second, p95 latency, busy responses and aggregate RTF (elapsed wall time divided by total audio seconds).
+
+```sh
+python examples/python/http_client.py --requests 16 --concurrency 8 --output first.wav
+```
+
+On an M4 Pro with a warm Q8_0 transformer and F16 Higgs codec, two Metal workers handled a burst of 128 concurrent one-second requests in 26.35 seconds (8 steps, aggregate RTF 0.206). This run used `--workers 2 --queue-size 126 --queue-timeout 60` and `--requests 128 --concurrency 128`. A longer queue absorbs bursts but increases the wait for the last clients. For latency-sensitive traffic, keep the queue short.
 
 ## CLI options
 
@@ -410,6 +478,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 To test the Python extension, install `pybind11`, `numpy` and `safetensors` in the selected interpreter and add `-DOMNIVOICE_BUILD_PYTHON=ON` to the configure command (CMake 3.18+). This enables `python-synthesis` with a small offline model. Set `OMNIVOICE_TEST_MODEL` to a full model to enable `python-cloning`.
+
+With `aiohttp` and `pydantic` installed, `python-server` also checks concurrent WAV generation, overload, disconnection and shutdown on loopback. To test an installed wheel directly, install `safetensors` and run `python tests/test-python.py` and `python tests/test-server.py`.
 
 For GPU integration tests, enable the matching ggml backend and configure with `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` and one or more of `-DOMNIVOICE_TEST_METAL=ON`, `-DOMNIVOICE_TEST_CUDA=ON` or `-DOMNIVOICE_TEST_VULKAN=ON`. Each test compares reference indices, one-step predictions and decoded samples against CPU results and exercises guided generation. The `gpu-cli` test also runs end-to-end synthesis with `--backend gpu`.
 

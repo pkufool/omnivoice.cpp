@@ -1,5 +1,8 @@
+#include "common.h"
 #include "omnivoice.h"
+#include "../src/higgs.h"
 #include "../src/params.h"
+#include "../src/tokenizer.h"
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -16,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace py = pybind11;
 namespace fs = std::filesystem;
@@ -131,7 +135,8 @@ public:
             const std::optional<std::string> & instruct, const std::optional<audio_source> & ref_audio,
             const std::optional<std::string> & ref_text, const voice_clone_prompt * prompt,
             int num_step, float guidance_scale, float speed, float duration, bool denoise,
-            float t_shift, float layer_penalty_factor, float position_temperature, float class_temperature) {
+            float t_shift, float layer_penalty_factor, float position_temperature, float class_temperature,
+            const std::optional<float> & max_duration) {
         check_string(text);
         if (text.empty()) throw std::invalid_argument("text must not be empty");
         if (language) check_string(*language);
@@ -155,6 +160,9 @@ public:
         if (const char * field = invalid_parameter(params)) {
             throw std::invalid_argument(std::string("invalid value for ") + field);
         }
+        if (max_duration && (!std::isfinite(*max_duration) || *max_duration <= 0)) {
+            throw std::invalid_argument("invalid value for max_duration");
+        }
 
         std::optional<voice_clone_prompt> encoded;
         if (ref_audio) {
@@ -163,6 +171,13 @@ public:
         }
         int count = 0;
         auto pcm = run([&](auto * c) {
+            if (max_duration) {
+                const auto frames = generation_frames(text, prompt ? prompt->text : "",
+                                                       prompt ? prompt->frames : 0, speed, duration);
+                if (float(frames) / higgs_codec::frames_per_second > *max_duration) {
+                    throw std::invalid_argument("output exceeds max_duration");
+                }
+            }
             int32_t * raw = nullptr;
             int books = 0, frames = 0;
             const int status = omnivoice_generate(c, text.c_str(), language ? language->c_str() : nullptr,
@@ -188,6 +203,17 @@ public:
 
 PYBIND11_MODULE(omnivoice_cpp, m) {
     m.doc() = "OmniVoice speech synthesis and voice cloning with ggml.";
+    m.def("_cli_main", [] {
+        auto args = py::module_::import("sys").attr("argv").cast<std::vector<std::string>>();
+        std::vector<char *> argv;
+        for (auto & arg : args) {
+            check_string(arg);
+            argv.push_back(arg.data());
+        }
+        argv.push_back(nullptr);
+        py::gil_scoped_release release;
+        return omnivoice_cli_main(static_cast<int>(args.size()), argv.data());
+    });
     m.attr("compiled_backends") = py::make_tuple(
         "cpu"
 #ifdef GGML_USE_METAL
@@ -229,7 +255,8 @@ PYBIND11_MODULE(omnivoice_cpp, m) {
              py::arg("speed") = d.speed, py::arg("duration") = d.duration, py::arg("denoise") = d.denoise,
              py::arg("t_shift") = d.t_shift, py::arg("layer_penalty_factor") = d.layer_penalty_factor,
              py::arg("position_temperature") = d.position_temperature, py::arg("class_temperature") = d.class_temperature,
-             "Generate a 1-D float32 waveform. Duration is in seconds, with zero for automatic estimation.");
+             py::arg("max_duration") = py::none(),
+             "Generate a 1-D float32 waveform. max_duration rejects longer outputs before decoding.");
     m.def("save_wav", &save_wav, py::arg("path"), py::arg("samples"),
           "Write a peak-normalized 24 kHz mono PCM16 WAV.");
 }

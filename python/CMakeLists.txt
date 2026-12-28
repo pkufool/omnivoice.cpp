@@ -6,7 +6,8 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" -m pybind11 --cmakedir
 find_package(pybind11 2.13 CONFIG REQUIRED HINTS "${pybind11_cmake_dir}")
 
 pybind11_add_module(omnivoice_cpp MODULE bindings.cpp)
-target_link_libraries(omnivoice_cpp PRIVATE omnivoice)
+target_link_libraries(omnivoice_cpp PRIVATE omnivoice-cli-core)
+install(FILES omnivoice_server.py DESTINATION . COMPONENT python)
 
 option(OMNIVOICE_PYTHON_CUDA_RUNTIME "Load CUDA runtime libraries from NVIDIA Python packages" OFF)
 if (OMNIVOICE_PYTHON_CUDA_RUNTIME)

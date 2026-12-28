@@ -8,7 +8,11 @@ version = "0.1.0"
 description = "Local speech synthesis and voice cloning with OmniVoice and ggml"
 readme = "README.md"
 requires-python = ">=3.9"
-dependencies = ["numpy>=1.23"]
+dependencies = ["numpy>=1.23", "aiohttp>=3.12,<4", "pydantic>=2.7,<3"]
+
+[project.scripts]
+omnivoice-cli = "omnivoice_cpp:_cli_main"
+omnivoice-server = "omnivoice_server:main"
 
 [tool.scikit-build]
 cmake.version = ">=3.18"
@@ -28,7 +32,7 @@ build = ["cp39-*", "cp310-*", "cp311-*", "cp312-*", "cp313-*", "cp314-*", "cp315
 skip = "*-musllinux_*"
 archs = ["native"]
 test-requires = ["safetensors"]
-test-command = 'python "{project}/tests/test-python.py"'
+test-command = ['python "{project}/tests/test-python.py"', 'python "{project}/tests/test-server.py"']
 
 # GGML_NATIVE=OFF alone still enables AVX2 on native x86 builds.
 [tool.cibuildwheel.config-settings]

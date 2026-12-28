@@ -18,6 +18,7 @@ struct omnivoice_cli_params {
     struct omnivoice_params gen_params;
 };
 
+int omnivoice_cli_main(int argc, char ** argv);
 bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & params);
 void omnivoice_cli_params_print_usage(const char * prog);
 

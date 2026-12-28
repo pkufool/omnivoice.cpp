@@ -13,6 +13,7 @@ struct higgs_codec {
     static constexpr int vocabulary = 1024;
     static constexpr int sample_rate = 24000;
     static constexpr int hop = 960;
+    static constexpr int frames_per_second = sample_rate / hop;
 
     using weight_loader = std::function<ggml_tensor *(const std::string &, int, int)>;
     higgs_codec(const weight_loader & load, int channels, bool with_encoder);

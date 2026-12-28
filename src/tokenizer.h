@@ -25,4 +25,5 @@ private:
 };
 
 std::string combine_text(const std::string & text, const std::string & ref_text);
-double estimate_frames(const std::string & text, const std::string & ref_text, int ref_frames, float speed);
+double generation_frames(const std::string & text, const std::string & ref_text, int ref_frames,
+                         float speed, float duration);

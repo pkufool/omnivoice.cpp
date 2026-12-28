@@ -18,6 +18,6 @@ def _load_runtime():
 
 
 _libraries = _load_runtime()
-from .omnivoice_cpp import OmniVoice, VoiceClonePrompt, compiled_backends, save_wav
+from .omnivoice_cpp import OmniVoice, VoiceClonePrompt, _cli_main, compiled_backends, save_wav
 
 __all__ = ["OmniVoice", "VoiceClonePrompt", "compiled_backends", "save_wav"]

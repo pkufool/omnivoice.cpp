@@ -32,12 +32,12 @@ endif()
 
 add_subdirectory(src)
 
-if (OMNIVOICE_BUILD_PYTHON)
-    add_subdirectory(python)
+if (OMNIVOICE_BUILD_EXAMPLES OR OMNIVOICE_BUILD_PYTHON)
+    add_subdirectory(examples)
 endif()
 
-if (OMNIVOICE_BUILD_EXAMPLES)
-    add_subdirectory(examples)
+if (OMNIVOICE_BUILD_PYTHON)
+    add_subdirectory(python)
 endif()
 
 if (CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)

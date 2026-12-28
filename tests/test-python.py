@@ -3,6 +3,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 from tempfile import TemporaryDirectory
 import wave
 
@@ -12,16 +13,36 @@ except ImportError:
     sys.exit(77)
 
 # CTest passes the build directory. Wheel tests use the installed extension.
-if len(sys.argv) > 1:
+installed = len(sys.argv) == 1
+if not installed:
     sys.path.insert(0, sys.argv[1])
 from omnivoice_cpp import OmniVoice, VoiceClonePrompt, compiled_backends, save_wav
 
-if len(sys.argv) == 1:
+if installed:
     from importlib.metadata import version
     expected = {("cpu", "cuda"): "omnivoice-cpp-cu12",
                 ("cpu", "vulkan"): "omnivoice-cpp-vulkan",
                 ("cpu", "metal") if sys.platform == "darwin" else ("cpu",): "omnivoice-cpp"}
     print(compiled_backends, version(expected[compiled_backends]))
+
+
+def check_commands(root, model_path, output):
+    # Use the test environment's own launchers, even if another CLI is on PATH.
+    scripts = Path(sysconfig.get_path("scripts"))
+    suffix = ".exe" if sys.platform == "win32" else ""
+    cli = scripts / ("omnivoice-cli" + suffix)
+    server = scripts / ("omnivoice-server" + suffix)
+    for command, flag in ((cli, b"--ref-audio"), (server, b"--queue-size")):
+        help_text = subprocess.check_output([command, "--help"], stderr=subprocess.STDOUT)
+        assert flag in help_text
+    invalid = subprocess.run([cli, "--backend", "unknown"], capture_output=True)
+    assert invalid.returncode == 1 and b"invalid value for --backend" in invalid.stderr
+
+    cli_output = root / "CLI 语音.wav"
+    subprocess.run([cli, "-m", model_path, "-t", "None", "-o", cli_output,
+                    "--backend", "cpu", "--threads", "2", "--duration", "0.12", "--num-step", "2"],
+                   check=True)
+    assert cli_output.read_bytes() == output.read_bytes()
 
 
 def synthesis(root):
@@ -49,13 +70,15 @@ def synthesis(root):
         with np.testing.assert_raises(RuntimeError):
             model.create_voice_clone_prompt((np.ones(960, np.float32), 24000))
         for options in (dict(ref_text="None"), dict(speed=0), dict(num_step=0), dict(duration=-1),
-                        dict(position_temperature=-1), dict(guidance_scale=float("nan"))):
+                        dict(position_temperature=-1), dict(guidance_scale=float("nan")),
+                        dict(max_duration=0), dict(max_duration=0.04), dict(max_duration=0.1, duration=0.12)):
             with np.testing.assert_raises(ValueError):
                 model.generate("None", **options)
         with np.testing.assert_raises(ValueError):
             model.generate("invalid\0text")
-        audio = model.generate("None", language="None", instruct="None", duration=0.12, num_step=2)
+        audio = model.generate("None", language="None", instruct="None", duration=0.12, max_duration=0.12, num_step=2)
         assert audio.dtype == np.float32 and audio.shape == (3 * 960,)
+        assert model.generate("None", duration=2.12, max_duration=2.12, num_step=1).shape == (53 * 960,)
         assert np.isfinite(audio).all()
         np.testing.assert_array_equal(audio, model.generate("None", duration=0.12, num_step=2))
 
@@ -76,6 +99,8 @@ def synthesis(root):
         assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (24000, 1, 2)
         pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
     np.testing.assert_allclose(pcm, expected, atol=2, rtol=0)
+    if installed:
+        check_commands(root, model_path, output)
 
 
 def cloning(root, model_path):

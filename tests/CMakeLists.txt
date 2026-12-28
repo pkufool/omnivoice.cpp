@@ -48,6 +48,9 @@ if (TARGET omnivoice_cpp)
     add_test(NAME python-synthesis COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/test-python.py" "$<TARGET_FILE_DIR:omnivoice_cpp>")
     set_tests_properties(python-synthesis PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME python-server COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test-server.py" "$<TARGET_FILE_DIR:omnivoice_cpp>" "${PROJECT_SOURCE_DIR}/python")
+    set_tests_properties(python-server PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     if (OMNIVOICE_TEST_MODEL)
         add_test(NAME python-cloning COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/test-python.py" "$<TARGET_FILE_DIR:omnivoice_cpp>" "${OMNIVOICE_TEST_MODEL}")

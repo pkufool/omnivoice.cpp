@@ -1,4 +1,5 @@
 #include "tokenizer.h"
+#include "higgs.h"
 
 #include <unicode/normalizer2.h>
 #include <unicode/regex.h>
@@ -182,11 +183,18 @@ static double total_weight(const std::string & text) {
     return total;
 }
 
-double estimate_frames(const std::string & text, const std::string & ref_text, int ref_frames, float speed) {
+double generation_frames(const std::string & text, const std::string & ref_text, int ref_frames,
+                         float speed, float duration) {
+    if (duration > 0) {
+        // A decimal duration such as 4.2 s can land one float below its
+        // exact 105-frame boundary. Preserve truncation for partial frames.
+        float frames = std::nextafter(duration * higgs_codec::frames_per_second, INFINITY);
+        return std::floor(std::max(1.0f, frames));
+    }
     bool fallback = ref_frames <= 0 || ref_text.empty();
     double ref_weight = total_weight(fallback ? "Nice to meet you." : ref_text);
     if (ref_weight == 0) return 1;
     double frames = total_weight(text) / (ref_weight / (fallback ? 25 : ref_frames));
     if (frames < 50) frames = 50 * std::pow(frames / 50, 1.0 / 3);
-    return std::max(1.0, frames / speed);
+    return std::floor(std::max(1.0, frames / speed));
 }

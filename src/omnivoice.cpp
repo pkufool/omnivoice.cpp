@@ -742,7 +742,6 @@ struct omnivoice_params omnivoice_default_params(void) {
 }
 
 static constexpr int max_sequence = 40960; // Qwen3 max_position_embeddings
-static constexpr int frames_per_second = higgs_codec::sample_rate / higgs_codec::hop;
 
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads) {
     return omnivoice_init_from_file_with_backend(path_model, n_threads, OMNIVOICE_BACKEND_AUTO);
@@ -914,12 +913,7 @@ int omnivoice_generate(
         if (combined.empty()) return -1;
         auto words = ctx->vocab.tokenize("<|text_start|>" + combined + "<|text_end|>");
         prompt.insert(prompt.end(), words.begin(), words.end());
-        // A decimal duration such as 4.2 s can land one float below its
-        // exact 105-frame boundary. Preserve truncation for partial frames.
-        double frames = params.duration > 0
-                ? std::max(1.0f, std::nextafter(params.duration * frames_per_second, INFINITY))
-                : estimate_frames(text, transcript, ref_n_frames, params.speed);
-        frames = std::floor(frames);
+        const double frames = generation_frames(text, transcript, ref_n_frames, params.speed, params.duration);
         if (prompt.empty() || frames > max_sequence || prompt.size() + ref_n_frames + (int)frames > max_sequence) {
             throw std::runtime_error("invalid or excessive sequence length");
         }

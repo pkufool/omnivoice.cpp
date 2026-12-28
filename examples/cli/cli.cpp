@@ -17,7 +17,7 @@ static double seconds(timer::time_point start, timer::time_point end) {
     return std::chrono::duration<double>(end - start).count();
 }
 
-int main(int argc, char ** argv) {
+int omnivoice_cli_main(int argc, char ** argv) {
     omnivoice_cli_params params;
     if (!omnivoice_cli_params_parse(argc, argv, params)) return 1;
     if (params.help) {
