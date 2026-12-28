@@ -10,7 +10,7 @@ from time import perf_counter
 import wave
 
 
-def measure(command, output):
+def measure(command, output, *, include_backend=False):
     start = perf_counter()
     result = subprocess.run([*command, "-o", str(output)], capture_output=True)
     elapsed = perf_counter() - start
@@ -29,15 +29,21 @@ def measure(command, output):
         raise SystemExit("Missing CLI timings. Rebuild omnivoice-cli before benchmarking.")
     times = {key: float(value) for key, value in re.findall(r"(\w+)=([0-9.]+)", match.group(1))}
     inference = times["encode"] + times["generate"] + times["decode"]
-    return dict(audio=audio, **times, inference=inference, wall=elapsed,
-                inference_rtf=inference / audio, wall_rtf=elapsed / audio)
+    row = dict(audio=audio, **times, inference=inference, wall=elapsed,
+               inference_rtf=inference / audio, wall_rtf=elapsed / audio)
+    if not include_backend:
+        return row
+    backend = re.search(r"^omnivoice-cli: .* backend: (\S+)", log, re.MULTILINE)
+    if not backend:
+        raise SystemExit("Missing CLI backend. Rebuild omnivoice-cli before benchmarking.")
+    return backend.group(1).lower(), row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", default="build/bin/omnivoice-cli")
     parser.add_argument("-m", "--model", required=True)
-    parser.add_argument("--backend", choices=("cpu", "metal"), default="cpu")
+    parser.add_argument("--backend", choices=("auto", "cpu", "metal"), default="auto")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--steps", nargs="+", type=int, default=[32, 8])
     parser.add_argument("--runs", type=int, default=3)
@@ -58,15 +64,22 @@ def main():
     modes = {"tts": []}
     if args.ref_audio:
         modes["clone"] = ["--ref-audio", args.ref_audio, "--ref-text", args.ref_text]
-    print(f"backend={args.backend} threads={args.threads} runs={args.runs} warmup={args.warmup} model={args.model}",
+    print(f"requested={args.backend} threads={args.threads} runs={args.runs} warmup={args.warmup} model={args.model}",
           flush=True)
+    selected = None
     with TemporaryDirectory() as temp:
         for steps in args.steps:
             for mode, extra in modes.items():
                 command = base + ["--num-step", str(steps)] + extra
                 rows = []
                 for i in range(-args.warmup, args.runs):
-                    row = measure(command, Path(temp) / f"{mode}-{steps}-{i}.wav")
+                    output = Path(temp) / f"{mode}-{steps}-{i}.wav"
+                    backend, row = measure(command, output, include_backend=True)
+                    if selected is None:
+                        selected = backend
+                        print(f"backend={selected}", flush=True)
+                    elif selected != backend:
+                        raise SystemExit(f"Backend changed from {selected} to {backend} during benchmark")
                     label = "warmup" if i < 0 else f"run={i + 1}"
                     if i >= 0:
                         rows.append(row)

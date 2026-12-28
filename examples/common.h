@@ -6,7 +6,7 @@
 
 struct omnivoice_cli_params {
     bool help = false;
-    omnivoice_backend backend = OMNIVOICE_BACKEND_CPU;
+    omnivoice_backend backend = OMNIVOICE_BACKEND_AUTO;
     std::string model_path;
     std::string text;
     std::string output_path;

@@ -87,6 +87,7 @@ int main() {
     CHECK(!omnivoice_init_from_file(model_path, 1));
     make_model();
 
+    // This fixture's 16-wide attention heads are unsupported by ggml Metal.
     auto * ctx = omnivoice_init_from_file(model_path, 2);
     CHECK(ctx && omnivoice_get_sample_rate(ctx) == 24000);
     CHECK(std::string(omnivoice_backend_name(ctx)) == "CPU");

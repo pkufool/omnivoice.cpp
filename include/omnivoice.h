@@ -41,10 +41,11 @@ struct omnivoice_params omnivoice_default_params(void);
 enum omnivoice_backend {
     OMNIVOICE_BACKEND_CPU = 0,
     OMNIVOICE_BACKEND_METAL = 1,
+    OMNIVOICE_BACKEND_AUTO = 2,
 };
 
-// The original entry point always uses the CPU. Explicit backend selection
-// returns NULL if the requested device is unavailable.
+// The default (AUTO) selects Metal on macOS when available and CPU otherwise.
+// An explicit CPU or Metal request returns NULL if that backend is unavailable.
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads);
 struct omnivoice_context * omnivoice_init_from_file_with_backend(
     const char * path_model, int n_threads, enum omnivoice_backend backend);

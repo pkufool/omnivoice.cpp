@@ -74,7 +74,7 @@ static void test_audio() {
 
 static void test_encoder(const char * model) {
     const char * path = "test-encoder.wav";
-    auto * ctx = omnivoice_init_from_file(model, 4);
+    auto * ctx = omnivoice_init_from_file_with_backend(model, 4, OMNIVOICE_BACKEND_CPU);
     CHECK(ctx && omnivoice_has_encoder(ctx) && omnivoice_has_decoder(ctx));
     // Five complete frames plus a trailing fraction, stereo at 48 kHz.
     // Reference IDs from the k2-fsa/OmniVoice PyTorch Higgs V2 tokenizer.
@@ -105,9 +105,10 @@ static void test_encoder(const char * model) {
 }
 
 static void test_metal(const char * model) {
-    auto * cpu = omnivoice_init_from_file(model, 4);
-    auto * gpu = omnivoice_init_from_file_with_backend(model, 4, OMNIVOICE_BACKEND_METAL);
-    CHECK(cpu && gpu && std::string(omnivoice_backend_name(gpu)) == "MTL0");
+    auto * cpu = omnivoice_init_from_file_with_backend(model, 4, OMNIVOICE_BACKEND_CPU);
+    auto * gpu = omnivoice_init_from_file(model, 4);
+    CHECK(cpu && std::string(omnivoice_backend_name(cpu)) == "CPU");
+    CHECK(gpu && std::string(omnivoice_backend_name(gpu)) == "MTL0");
 
     const char * path = "test-metal.wav";
     write_stereo(path, 5 * 1920 + 47);

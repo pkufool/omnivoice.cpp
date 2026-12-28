@@ -109,15 +109,19 @@ The converter reduces the precision of the decoder convolutions, HuBERT, the sem
 
 ### Apple GPU (Metal)
 
-On Apple silicon, add `--backend metal` to any synthesis or cloning command. Metal runs the transformer, Higgs reference encoder and waveform decoder. Tokenization, sampling, audio resampling and WAV I/O stay on the CPU. Both backends read the same model files.
+The default `--backend auto` selects Metal on macOS when the GPU supports the model's attention operation and initializes successfully. Otherwise it uses the CPU. The CLI prints the selected device (`Metal MTL0` or `CPU`). Other platforms default to CPU.
+
+Metal runs the transformer, Higgs reference encoder and waveform decoder. Tokenization, sampling, audio resampling and WAV I/O stay on the CPU. Both backends read the same model files.
 
 ```sh
 ./build/bin/omnivoice-cli -m models/omnivoice-q8_0-higgs-f16.bin \
-    --backend metal --num-step 8 --language en \
+    --num-step 8 --language en \
     -t "I could hear the birds singing outside my window." -o metal.wav
 ```
 
-The CLI reports `Metal MTL0` on success. Initial shader compilation can add several seconds to the first run. ggml enables Metal by default on macOS. To re-enable it in an existing build, run `cmake -S . -B build -DGGML_METAL=ON` and rebuild. For a CPU-only build use `-DGGML_METAL=OFF`. If the requested GPU or a required operation is unavailable, the command fails with a diagnostic. Use `--backend cpu` to run on the CPU.
+Use `--backend cpu` to force CPU or `--backend metal` to require Metal and fail if unavailable. Automatic selection happens once at model load. If a later operation fails, the CLI reports the error and you can retry with `--backend cpu`.
+
+ggml enables Metal by default on macOS. Initial shader compilation can add several seconds to the first run. To re-enable Metal in an existing build, run `cmake -S . -B build -DGGML_METAL=ON` and rebuild. For a CPU-only build use `-DGGML_METAL=OFF`.
 
 ### Automatic voice selection
 
@@ -177,7 +181,7 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
 | `--instruct TEXT` | None | Voice attributes for voice design. |
 | `--duration F` | `0` | Positive values set the output length in seconds, in 40 ms frames. Zero enables estimation. |
 | `--speed F` | `1.0` | Positive multiplier for estimated speaking rate. Above 1 produces shorter audio. A fixed duration takes precedence. |
-| `--backend NAME` | `cpu` | Choose `cpu` or `metal` for all inference graphs. |
+| `--backend NAME` | `auto` | Prefer Metal on macOS when available, otherwise CPU. Use `cpu` or `metal` to force a backend. |
 | `--threads INT` | `4` | CPU backend threads. Does not tune Metal. |
 | `--num-step INT` | `32` | Masked decoding steps. Fewer steps reduce work and can change intelligibility or speaker similarity. |
 | `--guidance-scale F` | `2.0` | Classifier-free guidance strength. Zero skips the unconditional pass. |
@@ -268,12 +272,12 @@ On two 4.16-second references (English and Mandarin), F16 matched **98.9% and 99
 
 ### Reproduce the benchmark
 
-Create `reference.wav` using the cloning example above. The script uses only the Python standard library and writes temporary WAVs. Omit both reference arguments to measure plain synthesis alone.
+Create `reference.wav` using the cloning example above. The script uses only the Python standard library and writes temporary WAVs. Omit both reference arguments to measure plain synthesis alone. The script defaults to `auto` and reports the selected backend. The command below pins the CPU for comparison with the CPU tables.
 
 ```sh
 python3 scripts/benchmark.py \
     --cli build/bin/omnivoice-cli -m models/omnivoice.bin \
-    --threads 4 --steps 32 8 --warmup 1 --runs 3 \
+    --backend cpu --threads 4 --steps 32 8 --warmup 1 --runs 3 \
     --language en --duration 3.6 \
     --text "I could hear the birds singing outside my window." \
     --ref-audio reference.wav \
@@ -293,7 +297,7 @@ For quantized models, substitute the converted model path and use `--threads 8 -
 
 The [public C API](include/omnivoice.h) exposes the stages separately. See the [CLI implementation](examples/cli/cli.cpp) for error handling and ownership.
 
-- Create a CPU context with `omnivoice_init_from_file(path, 4)` or a Metal context with `omnivoice_init_from_file_with_backend(path, 4, OMNIVOICE_BACKEND_METAL)`. Check for a null result before use. `omnivoice_backend_name(ctx)` returns the selected ggml device name. Reuse the context to avoid reloading weights.
+- `omnivoice_init_from_file(path, 4)` selects the backend automatically. To choose explicitly, call `omnivoice_init_from_file_with_backend(path, 4, backend)` with `OMNIVOICE_BACKEND_CPU`, `OMNIVOICE_BACKEND_METAL` or `OMNIVOICE_BACKEND_AUTO`. Check for a null result before use. `omnivoice_backend_name(ctx)` returns the selected ggml device name. Reuse the context to avoid reloading weights.
 - Optionally encode the reference with `omnivoice_encode_wav` or `omnivoice_encode_audio`. Reuse those in-memory values when the speaker stays the same.
 - Start with `omnivoice_default_params`, call `omnivoice_generate` and then `omnivoice_decode_audio`. The decoded buffer holds raw mono float samples. Use `omnivoice_save_wav` for PCM16 output.
 - Release samples with `omnivoice_free_audio`, both sets of codebook indices with `omnivoice_free_ref_tokens` and the context with `omnivoice_free`.

@@ -15,6 +15,10 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -188,6 +192,36 @@ static bool supported_weight_type(int32_t type) {
     }
 }
 
+// Metal flash attention requires both device support and a compatible head size.
+// Probe the operation before committing the model weights to a device.
+static bool supports_attention(ggml_backend_dev_t device, int head_dim) {
+    ggml_context_ptr ctx(ggml_init({2 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) return false;
+    auto * x = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, head_dim, 1);
+    auto * attn = ggml_flash_attn_ext(ctx.get(), x, x, x, nullptr, 1.0f, 0, 0);
+    return ggml_backend_dev_supports_op(device, attn);
+}
+
+static ggml_backend_t init_backend(omnivoice_backend requested, int head_dim) {
+    bool try_metal = requested == OMNIVOICE_BACKEND_METAL;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    try_metal = try_metal || requested == OMNIVOICE_BACKEND_AUTO;
+#endif
+    if (try_metal) {
+        auto * device = ggml_backend_dev_by_name("MTL0");
+        if (device && supports_attention(device, head_dim)) {
+            if (auto * metal = ggml_backend_dev_init(device, nullptr)) return metal;
+        }
+        if (requested == OMNIVOICE_BACKEND_METAL) {
+            throw std::runtime_error(
+                "Metal unavailable for this model. Use a compatible Mac with -DGGML_METAL=ON or select the CPU backend.");
+        }
+    }
+    auto * cpu = ggml_backend_cpu_init();
+    if (!cpu) throw std::runtime_error("failed to initialize CPU backend");
+    return cpu;
+}
+
 // Ask the CPU backend for its optional interleaved matrix layout. ggml
 // selects a kernel according to the CPU features, format and matrix shape.
 static ggml_backend_buffer_type_t cpu_repack_type(ggml_backend_t backend) {
@@ -309,16 +343,9 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx, omn
     const size_t count = records.size();
     model.ctx_w = ggml_init({ggml_tensor_overhead() * count, nullptr, true});
     if (!model.ctx_w) throw std::runtime_error("failed to initialize weight context");
-    if (backend == OMNIVOICE_BACKEND_METAL) {
-        ctx.backend = ggml_backend_init_by_name("MTL0", nullptr);
-        if (!ctx.backend) throw std::runtime_error(
-            "Metal unavailable. Use a Metal-capable Mac with -DGGML_METAL=ON or select the CPU backend.");
-    } else {
-        ctx.backend = ggml_backend_cpu_init();
-        if (!ctx.backend) throw std::runtime_error("failed to initialize CPU backend");
-    }
+    ctx.backend = init_backend(backend, hp.head_dim);
     // Higgs matrices can be quantized independently of the transformer.
-    auto packed_type = backend == OMNIVOICE_BACKEND_CPU ? cpu_repack_type(ctx.backend) : nullptr;
+    auto packed_type = ggml_backend_is_cpu(ctx.backend) ? cpu_repack_type(ctx.backend) : nullptr;
     ggml_backend_buffer_ptr probe(packed_type ? ggml_backend_buft_alloc_buffer(packed_type, 0) : nullptr);
 
     std::vector<std::pair<ggml_tensor *, tensor_record>> weights;
@@ -685,13 +712,14 @@ static constexpr int max_sequence = 40960; // Qwen3 max_position_embeddings
 static constexpr int frames_per_second = higgs_codec::sample_rate / higgs_codec::hop;
 
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads) {
-    return omnivoice_init_from_file_with_backend(path_model, n_threads, OMNIVOICE_BACKEND_CPU);
+    return omnivoice_init_from_file_with_backend(path_model, n_threads, OMNIVOICE_BACKEND_AUTO);
 }
 
 struct omnivoice_context * omnivoice_init_from_file_with_backend(
         const char * path_model, int n_threads, omnivoice_backend backend) {
     if (!path_model || n_threads < 1 || n_threads > GGML_MAX_N_THREADS) return nullptr;
-    if (backend != OMNIVOICE_BACKEND_CPU && backend != OMNIVOICE_BACKEND_METAL) return nullptr;
+    if (backend != OMNIVOICE_BACKEND_AUTO && backend != OMNIVOICE_BACKEND_CPU &&
+            backend != OMNIVOICE_BACKEND_METAL) return nullptr;
     try {
         auto ctx = std::make_unique<omnivoice_context>();
         omnivoice_model_load(path_model, *ctx, backend);

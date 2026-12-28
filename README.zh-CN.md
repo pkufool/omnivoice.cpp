@@ -109,15 +109,19 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 ### Apple GPU（Metal）
 
-在搭载 Apple 芯片的 Mac 上，为合成或克隆命令添加 `--backend metal`，即可用 GPU 运行 Transformer、Higgs 参考音频编码器和波形解码器。分词、采样、音频重采样及 WAV 读写仍由 CPU 完成。两种后端可共用同一个模型文件。
+默认使用 `--backend auto`。在 macOS 上，如果 GPU 支持模型所需的注意力算子且 Metal 初始化成功，程序会自动使用 Metal，否则回退到 CPU。命令行会显示实际使用的设备（`Metal MTL0` 或 `CPU`）。其他平台默认使用 CPU。
+
+使用 Metal 时，Transformer、Higgs 参考音频编码器和波形解码器在 GPU 上运行。分词、采样、音频重采样及 WAV 读写仍由 CPU 完成。两种后端可共用同一个模型文件。
 
 ```sh
 ./build/bin/omnivoice-cli -m models/omnivoice-q8_0-higgs-f16.bin \
-    --backend metal --num-step 8 --language zh \
+    --num-step 8 --language zh \
     -t "推开窗户，我听见了远处的鸟鸣。" -o metal.wav
 ```
 
-启用成功后，命令行会显示 `Metal MTL0`。首次运行时，编译着色器可能会多花几秒。ggml 在 macOS 上默认启用 Metal。若之前关闭过，请执行 `cmake -S . -B build -DGGML_METAL=ON` 并重新编译。只需要 CPU 时可使用 `-DGGML_METAL=OFF`。若 GPU 不可用或缺少所需算子，程序会报错并退出，可改用 `--backend cpu` 运行。
+可用 `--backend cpu` 强制使用 CPU，或用 `--backend metal` 强制使用 Metal，此时若 Metal 不可用，程序会报错退出。自动选择只在加载模型时进行一次。如果后续推理出错，可根据报错信息改用 `--backend cpu` 重试。
+
+ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能会多花几秒。若之前关闭过 Metal，请执行 `cmake -S . -B build -DGGML_METAL=ON` 并重新编译。只需要 CPU 时可使用 `-DGGML_METAL=OFF`。
 
 ### 自动选择音色
 
@@ -177,7 +181,7 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 | `--instruct TEXT` | 无 | 用于音色设计的文字描述。 |
 | `--duration F` | `0` | 正数指定时长，单位为秒，按 40 毫秒一帧生成。零表示自动估算。 |
 | `--speed F` | `1.0` | 自动估算时使用的语速倍率，必须大于零。大于 1 时语音更短。指定时长后此项不生效。 |
-| `--backend NAME` | `cpu` | 选择 `cpu` 或 `metal` 运行所有推理计算图。 |
+| `--backend NAME` | `auto` | 在 macOS 上优先使用 Metal，不可用时回退到 CPU。可指定 `cpu` 或 `metal` 强制选择后端。 |
 | `--threads INT` | `4` | CPU 后端的推理线程数，对 Metal 无效。 |
 | `--num-step INT` | `32` | 迭代解码步数。减少步数可以缩短推理时间，也可能影响清晰度和音色相似度。 |
 | `--guidance-scale F` | `2.0` | 无分类器引导强度。设为零时跳过无条件分支。 |
@@ -268,7 +272,7 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 ### 复现性能测试
 
-为了和表格中的英文输入保持一致，先生成英文参考音频。测试脚本仅依赖 Python 标准库，输出 WAV 保存在临时目录中。只测普通语音合成时，去掉两个参考音频参数即可。
+为了和表格中的英文输入保持一致，先生成英文参考音频。测试脚本仅依赖 Python 标准库，输出 WAV 保存在临时目录中。只测普通语音合成时，去掉两个参考音频参数即可。脚本默认使用 `auto` 并显示实际使用的后端。下面的命令指定 CPU，便于与 CPU 测试结果对照。
 
 ```sh
 ./build/bin/omnivoice-cli -m models/omnivoice.bin \
@@ -278,7 +282,7 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 python3 scripts/benchmark.py \
     --cli build/bin/omnivoice-cli -m models/omnivoice.bin \
-    --threads 4 --steps 32 8 --warmup 1 --runs 3 \
+    --backend cpu --threads 4 --steps 32 8 --warmup 1 --runs 3 \
     --language en --duration 3.6 \
     --text "I could hear the birds singing outside my window." \
     --ref-audio reference.wav \
@@ -298,7 +302,7 @@ python3 scripts/benchmark.py \
 
 [公共 C API](include/omnivoice.h) 提供分阶段调用接口。可参考[命令行实现](examples/cli/cli.cpp) 中的错误处理和资源管理方式。
 
-- 用 `omnivoice_init_from_file(path, 4)` 创建 CPU 上下文，或用 `omnivoice_init_from_file_with_backend(path, 4, OMNIVOICE_BACKEND_METAL)` 创建 Metal 上下文。使用前请检查返回值是否为空。可通过 `omnivoice_backend_name(ctx)` 查询实际使用的 ggml 设备名。复用上下文可以避免重复加载模型。
+- `omnivoice_init_from_file(path, 4)` 会自动选择后端。也可调用 `omnivoice_init_from_file_with_backend(path, 4, backend)`，传入 `OMNIVOICE_BACKEND_CPU`、`OMNIVOICE_BACKEND_METAL` 或 `OMNIVOICE_BACKEND_AUTO`。使用前请检查返回值是否为空。可通过 `omnivoice_backend_name(ctx)` 查询实际使用的 ggml 设备名。复用上下文可以避免重复加载模型。
 - 如需克隆，使用 `omnivoice_encode_wav` 读取文件，或用 `omnivoice_encode_audio` 传入单声道浮点采样。多次使用同一参考录音时可以复用内存中的编码结果。
 - 调用 `omnivoice_default_params` 获取默认参数，依次执行 `omnivoice_generate` 和 `omnivoice_decode_audio`。解码得到单声道浮点波形，调用 `omnivoice_save_wav` 可保存为 PCM16 WAV。
 - 使用 `omnivoice_free_audio` 释放波形，使用 `omnivoice_free_ref_tokens` 分别释放参考和生成的码本索引，最后调用 `omnivoice_free` 释放上下文。

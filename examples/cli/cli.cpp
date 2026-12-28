@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <string_view>
 
 using timer = std::chrono::steady_clock;
 using token_ptr = std::unique_ptr<int32_t, decltype(&omnivoice_free_ref_tokens)>;
@@ -33,8 +34,9 @@ int main(int argc, char ** argv) {
         omnivoice_init_from_file_with_backend(params.model_path.c_str(), params.gen_params.n_threads, params.backend),
         omnivoice_free);
     if (!ctx) return 1;
+    const char * device = omnivoice_backend_name(ctx.get());
     fprintf(stderr, "omnivoice-cli: %s backend: %s%s\n", omnivoice_print_system_info(),
-            params.backend == OMNIVOICE_BACKEND_METAL ? "Metal " : "", omnivoice_backend_name(ctx.get()));
+            std::string_view(device) == "MTL0" ? "Metal " : "", device);
     if (!omnivoice_has_decoder(ctx.get())) {
         fprintf(stderr, "Model has no Higgs decoder. Reconvert with the audio_tokenizer directory.\n");
         return 1;
