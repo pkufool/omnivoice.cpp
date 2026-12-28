@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <numeric>
 #include <stdexcept>
@@ -18,7 +19,7 @@ int omnivoice_save_wav(const char * path, const float * samples, int n_samples) 
         peak = std::max(peak, std::abs(samples[i]));
     }
 
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
     if (!out) return -1;
     auto u16 = [&](uint16_t n) {
         out.put(char(n & 0xff));
@@ -87,7 +88,7 @@ std::vector<float> resample_mono(const float * input, int count, int from, int t
 // Read little-endian RIFF/WAVE. Skip metadata and honor word alignment
 // instead of assuming that audio begins at byte 44.
 std::vector<float> read_wav_mono(const char * path, int & rate) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!in) throw std::runtime_error("cannot open reference WAV");
     in.exceptions(std::ios::badbit | std::ios::failbit);
     const std::streamoff file_size = in.tellg();

@@ -11,7 +11,9 @@ try:
 except ImportError:
     sys.exit(77)
 
-sys.path.insert(0, sys.argv[1])
+# CTest passes the build directory. Wheel tests use the installed extension.
+if len(sys.argv) > 1:
+    sys.path.insert(0, sys.argv[1])
 from omnivoice_cpp import OmniVoice, VoiceClonePrompt, save_wav
 
 

@@ -192,6 +192,20 @@ ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能�
 
 ## Python
 
+### 从 GitHub Actions 安装 wheel
+
+打开一次成功的 [Python wheels 构建](https://github.com/pkufool/omnivoice.cpp/actions/workflows/wheels.yml)，下载对应平台的 `wheels-<platform>` 构建产物并解压。激活虚拟环境后，选择与 CPython 版本匹配的文件。例如，在 Windows x64 上使用 Python 3.12 时，在解压目录中运行以下命令。
+
+```sh
+python -m pip install ./omnivoice_cpp-0.1.0-cp312-cp312-win_amd64.whl
+```
+
+[构建工作流](.github/workflows/wheels.yml) 支持标准版 CPython 3.9–3.15，覆盖 Linux（glibc 2.28 及以上，x86-64 和 Arm64）、macOS 15 及以上（Apple 芯片和 Intel）以及 Windows x64。所有 wheel 都包含 CPU 后端、ggml 和 ICU，macOS 版本还包含 Metal。模型权重需要另行下载或[转换](#转换模型)。
+
+推送 `v*` 标签或更新 `ci/wheels` 分支会触发构建。工作流合入默认分支后，也可以在 **Actions → Python wheels → Run workflow** 手动启动。每个 wheel 在上传前都会安装到独立环境中，并用小型合成模型测试语音合成。构建产物保存在 GitHub，工作流不会发布到 PyPI。
+
+### 从源码编译
+
 请先拉取 ggml 子模块，安装[编译依赖](#编译)，并准备 Python 3.9 或更高版本及对应的开发头文件。激活虚拟环境后，在仓库根目录执行以下命令。
 
 ```sh
@@ -199,6 +213,8 @@ python -m pip install .
 ```
 
 安装时会编译 [pybind11 扩展](python/bindings.cpp) 并安装 NumPy。生成的 wheel 包含原生推理引擎和 ggml，运行时使用系统 ICU 库，与命令行程序共用[转换后的模型](#转换模型)。macOS 默认启用 Metal。若要使用 CUDA 或 Vulkan，请在 pip 命令后添加 `-Ccmake.define.GGML_CUDA=ON` 或 `-Ccmake.define.GGML_VULKAN=ON`。Python 扩展使用独立的 CMake 构建配置。
+
+### 在 Python 中合成语音
 
 ```python
 from omnivoice_cpp import OmniVoice, save_wav

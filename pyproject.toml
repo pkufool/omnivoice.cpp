@@ -15,9 +15,37 @@ cmake.version = ">=3.18"
 build.targets = ["omnivoice_cpp"]
 install.components = ["python"]
 wheel.packages = []
+wheel.license-files = ["LICENSE", "ggml/LICENSE", "LICENSE.icu"]
 
 [tool.scikit-build.cmake.define]
 OMNIVOICE_BUILD_PYTHON = "ON"
 OMNIVOICE_BUILD_EXAMPLES = "OFF"
 BUILD_TESTING = "OFF"
 BUILD_SHARED_LIBS = "OFF"
+
+[tool.cibuildwheel]
+build = ["cp39-*", "cp310-*", "cp311-*", "cp312-*", "cp313-*", "cp314-*", "cp315-*"]
+skip = "*-musllinux_*"
+archs = ["native"]
+test-requires = ["safetensors"]
+test-command = 'python "{project}/tests/test-python.py"'
+
+# GGML_NATIVE=OFF alone still enables AVX2 on native x86 builds.
+[tool.cibuildwheel.config-settings]
+"cmake.define.GGML_NATIVE" = "OFF"
+"cmake.define.GGML_SSE42" = "OFF"
+"cmake.define.GGML_AVX" = "OFF"
+"cmake.define.GGML_AVX2" = "OFF"
+"cmake.define.GGML_F16C" = "OFF"
+"cmake.define.GGML_FMA" = "OFF"
+"cmake.define.GGML_BMI2" = "OFF"
+"cmake.define.GGML_OPENMP" = "OFF"
+
+[tool.cibuildwheel.linux]
+before-all = """
+dnf install -y libicu-devel &&
+cp "$(rpm -ql libicu | grep -i '/LICENSE$')" LICENSE.icu
+"""
+
+[tool.cibuildwheel.windows]
+repair-wheel-command = 'delvewheel repair --add-path "%ICU_ROOT%\bin" -w {dest_dir} {wheel}'

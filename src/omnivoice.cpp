@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -330,7 +331,7 @@ static void read_converted(std::istream & input, ggml_tensor * tensor, Convert c
 static void omnivoice_model_load(const char * path, omnivoice_context & ctx, omnivoice_backend backend) {
     auto & model = ctx.model;
     auto & hp = model.hparams;
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(std::filesystem::u8path(path), std::ios::binary);
     if (!input) throw std::runtime_error("cannot open model file");
     input.exceptions(std::ios::badbit | std::ios::failbit);
     if (read_value<uint32_t>(input) != OMNIVOICE_FILE_MAGIC) {

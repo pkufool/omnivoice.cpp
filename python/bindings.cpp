@@ -39,9 +39,9 @@ int sample_count(const samples & pcm) {
 }
 
 void save_wav(const fs::path & path, const samples & pcm) {
-    const auto filename = path.string();
+    const auto filename = path.u8string();
     check_string(filename);
-    auto ext = path.extension().string();
+    auto ext = path.extension().u8string();
     for (char & c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext != ".wav") throw std::invalid_argument("output must have a .wav extension");
     const auto count = sample_count(pcm);
@@ -75,7 +75,7 @@ class model {
 
 public:
     model(const fs::path & path, const std::string & backend, int n_threads) : threads(n_threads) {
-        const auto filename = path.string();
+        const auto filename = path.u8string();
         check_string(filename);
         omnivoice_backend device;
         if (!parse_backend(backend, device)) {
@@ -106,7 +106,7 @@ public:
         const float * data = nullptr;
         int count = 0, rate = 0;
         if (const auto * path = std::get_if<fs::path>(&audio)) {
-            filename = path->string();
+            filename = path->u8string();
             check_string(filename);
         } else {
             const auto & input = std::get<std::pair<samples, int>>(audio);

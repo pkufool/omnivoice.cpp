@@ -192,6 +192,20 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
 
 ## Python
 
+### Install a wheel from GitHub Actions
+
+Open a successful [Python wheels run](https://github.com/pkufool/omnivoice.cpp/actions/workflows/wheels.yml), download the `wheels-<platform>` artifact and unzip it. In your virtual environment, install the file matching your CPython version. For example, on Windows x64 with Python 3.12, run this from the extracted folder.
+
+```sh
+python -m pip install ./omnivoice_cpp-0.1.0-cp312-cp312-win_amd64.whl
+```
+
+The [workflow](.github/workflows/wheels.yml) builds regular CPython 3.9–3.15 wheels for Linux (glibc 2.28+, x86-64 and Arm64), macOS 15+ (Apple Silicon and Intel) and Windows x64. All include the CPU backend, ggml and ICU. macOS wheels also include Metal. Download or [convert the model](#convert-the-model) separately.
+
+Pushing a `v*` tag or updating the `ci/wheels` branch starts a build. Once the workflow is on the default branch, you can also use **Actions → Python wheels → Run workflow**. Each wheel is installed and tested with a small synthetic model before upload. The workflow stores artifacts on GitHub and does not publish to PyPI.
+
+### Build from source
+
 From a checkout with the ggml submodule and [build dependencies](#build), use Python 3.9+ with development headers. In a virtual environment, run the following from the repository root.
 
 ```sh
@@ -199,6 +213,8 @@ python -m pip install .
 ```
 
 This builds the [pybind11 extension](python/bindings.cpp) and installs NumPy. The wheel includes the native engine and ggml. It uses the system ICU libraries and the same [converted model](#convert-the-model) as the CLI. Metal is enabled by default on macOS. For CUDA or Vulkan, add `-Ccmake.define.GGML_CUDA=ON` or `-Ccmake.define.GGML_VULKAN=ON` to the pip command. The Python build has its own CMake configuration.
+
+### Generate speech in Python
 
 ```python
 from omnivoice_cpp import OmniVoice, save_wav
