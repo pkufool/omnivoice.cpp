@@ -1,4 +1,4 @@
-"""Install the CUDA 12.8 Update 1 compiler and link libraries on a CI runner."""
+"""Install a pinned CUDA compiler and link libraries on a CI runner."""
 
 import hashlib
 import json
@@ -9,6 +9,10 @@ import tempfile
 
 
 BASE = "https://developer.download.nvidia.com/compute/cuda/redist/"
+MANIFESTS = {
+    "11.8.0": "941a950a4ab3b95311c50df7b3c8bca973e0cdda76fc2f4b456d2d5e4dac0281",
+    "12.8.1": "249e28a83008d711d5f72880541c8be6253f6d61608461de4fcb715554a6cf17",
+}
 
 
 def download(filename, digest, destination):
@@ -22,13 +26,12 @@ def download(filename, digest, destination):
         raise ValueError(f"SHA-256 mismatch for {filename}")
 
 
-def install(root):
+def install(version, root):
     root.mkdir(parents=True, exist_ok=True)
     target = "windows-x86_64" if sys.platform == "win32" else "linux-x86_64"
     with tempfile.TemporaryDirectory() as tmp:
         manifest = Path(tmp) / "redistrib.json"
-        download("redistrib_12.8.1.json",
-                 "249e28a83008d711d5f72880541c8be6253f6d61608461de4fcb715554a6cf17", manifest)
+        download(f"redistrib_{version}.json", MANIFESTS[version], manifest)
         packages = json.loads(manifest.read_bytes())
         # ggml includes nvml.h even though it loads the driver library at runtime.
         for name in ("cuda_nvcc", "cuda_cccl", "cuda_cudart", "cuda_nvml_dev", "libcublas"):
@@ -44,4 +47,4 @@ def install(root):
 
 
 if __name__ == "__main__":
-    install(Path(sys.argv[1]))
+    install(sys.argv[1], Path(sys.argv[2]))

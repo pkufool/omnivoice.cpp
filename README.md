@@ -55,6 +55,8 @@ cmake --build build-gpu --target omnivoice-cli -j
     --language en -t "I could hear the birds singing outside my window." -o speech.wav
 ```
 
+For CUDA 11.8, the wheel builds use GCC 11 on Linux and MSVC 14.38 on Windows. Add `-DCMAKE_CUDA_ARCHITECTURES=75-virtual` to the configure command to match the wheels on GPUs with compute capability 7.5 or newer. This avoids a Linux build failure when ggml targets Hopper and calls device functions missing from CUDA 11.8.
+
 The default `--backend auto` tries **Metal on macOS, CUDA on NVIDIA GPUs, then Vulkan**. It selects the first visible device that supports the model's attention operation and initializes successfully. If none qualifies, it uses the CPU. The CLI reports the selected device, such as `Metal MTL0`, `CUDA0`, `Vulkan0` or `CPU`. The weights and each inference graph must fit on that device.
 
 Use `--backend gpu` to require a GPU or `--backend cuda`, `--backend vulkan` or `--backend metal` to require a specific backend. All four options fail if no matching GPU is available. For GPU-only measurements, pass `--cli build-gpu/bin/omnivoice-cli --backend gpu` to the [benchmark script](#reproduce-the-benchmark).
@@ -220,8 +222,11 @@ Linux x86-64 and Windows x64 also have separate GPU artifacts. **Install one var
 | Artifact suffix | Distribution | GPU support |
 | --- | --- | --- |
 | None | `omnivoice-cpp` | Metal on macOS |
-| `-cu12` | `omnivoice-cpp-cu12` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 12.8 PTX. Pip installs CUDA 12 runtime and cuBLAS libraries. |
+| `-cu11` | `omnivoice-cpp-cu11` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 11.8 PTX |
+| `-cu12` | `omnivoice-cpp-cu12` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 12.8 PTX |
 | `-vulkan` | `omnivoice-cpp-vulkan` | Vulkan with a compatible GPU driver |
+
+Check the CUDA version reported by `nvidia-smi`. Use `cu12` for CUDA 12.8 or newer (including 13.x), or `cu11` for CUDA 11.8 through 12.7. Both wheels ship PTX, which the driver compiles at runtime. [Older drivers may lack the required PTX support](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html). The smaller `cu11` build targets compute capability 7.5. The `cu12` build adds specialized kernels for 8.0 and 9.0. Pip installs the matching CUDA runtime and cuBLAS. You don't need a system CUDA Toolkit to use a wheel.
 
 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU. CI checks which backends were compiled and runs CPU synthesis. GPU inference needs a compatible device.
 

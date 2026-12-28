@@ -20,9 +20,12 @@ from omnivoice_cpp import OmniVoice, VoiceClonePrompt, compiled_backends, save_w
 
 if installed:
     from importlib.metadata import version
-    expected = {("cpu", "cuda"): "omnivoice-cpp-cu12",
-                ("cpu", "vulkan"): "omnivoice-cpp-vulkan",
+    expected = {("cpu", "vulkan"): "omnivoice-cpp-vulkan",
                 ("cpu", "metal") if sys.platform == "darwin" else ("cpu",): "omnivoice-cpp"}
+    if "cuda" in compiled_backends:
+        from omnivoice_cpp import _cuda_major
+        assert _cuda_major in ("11", "12")
+        expected[("cpu", "cuda")] = f"omnivoice-cpp-cu{_cuda_major}"
     print(compiled_backends, version(expected[compiled_backends]))
 
 

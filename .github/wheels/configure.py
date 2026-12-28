@@ -27,24 +27,45 @@ python -m pip install --target /opt/wheel-tools ninja==1.13.2
 install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
 """
 
-    if variant == "cu12":
-        project["dependencies"] += [
-            "nvidia-cuda-runtime-cu12>=12.8.90,<13",
-            "nvidia-cublas-cu12>=12.8.4.1,<13",
-        ]
+    if variant in ("cu11", "cu12"):
+        if variant == "cu11":
+            version = "11.8.0"
+            # One PTX target keeps the 11.8 wheels below PyPI's default size
+            # limit and avoids Hopper PDL intrinsics missing from nvcc 11.8.
+            architectures = "75-virtual"
+            project["dependencies"] += [
+                "nvidia-cuda-runtime-cu11==11.8.89",
+                "nvidia-cublas-cu11==11.11.3.6",
+            ]
+            if not windows:
+                # The default manylinux compiler is too new for nvcc 11.8.
+                linux["before-all"] += "dnf install -y gcc-toolset-11-gcc-c++\n"
+                gcc = "/opt/rh/gcc-toolset-11/root/usr/bin"
+                cibw["environment"].update(CC=f"{gcc}/gcc", CXX=f"{gcc}/g++", CUDAHOSTCXX=f"{gcc}/g++")
+        else:
+            version = "12.8.1"
+            architectures = "75-virtual;80-virtual;90-virtual"
+            project["dependencies"] += [
+                "nvidia-cuda-runtime-cu12>=12.8.90,<13",
+                "nvidia-cublas-cu12>=12.8.4.1,<13",
+            ]
         cmake.update(GGML_CUDA="ON", GGML_CUDA_NO_VMM="ON", GGML_CUDA_NCCL="OFF",
                      OMNIVOICE_PYTHON_CUDA_RUNTIME="ON",
-                     CMAKE_CUDA_ARCHITECTURES="75-virtual;80-virtual;90-virtual")
+                     CMAKE_CUDA_ARCHITECTURES=architectures)
         # Let pip supply the runtime libraries. Never bundle the GPU driver.
+        major = version.split(".")[0]
+        cudart = "11.0" if major == "11" else major
         linux["repair-wheel-command"] = (
-            "auditwheel repair --exclude libcudart.so.12 --exclude libcublas.so.12 "
-            "--exclude libcublasLt.so.12 -w {dest_dir} {wheel}"
+            f"auditwheel repair --exclude libcudart.so.{cudart} --exclude libcublas.so.{major} "
+            f"--exclude libcublasLt.so.{major} -w {{dest_dir}} {{wheel}}"
         )
-        win["repair-wheel-command"] += " --exclude cudart64_12.dll;cublas64_12.dll;cublasLt64_12.dll"
-        cuda = "C:/cuda-12.8" if windows else "/opt/cuda-12.8"
+        win["repair-wheel-command"] += (
+            f" --exclude cudart64_{cudart.replace('.', '')}.dll;cublas64_{major}.dll;cublasLt64_{major}.dll"
+        )
+        cuda = ("C:/" if windows else "/opt/") + "cuda-" + version.rsplit(".", 1)[0]
         cibw["environment"]["CUDA_PATH"] = cuda
         cibw["environment"]["CUDAToolkit_ROOT"] = cuda
-        setup = f"python .github/wheels/cuda.py {cuda}"
+        setup = f"python .github/wheels/cuda.py {version} {cuda}"
         if windows:
             win["before-all"] = setup
         else:
@@ -73,7 +94,7 @@ tar -xzf /tmp/headers.tar.gz --strip-components=1 -C /opt/vulkan
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("variant", choices=("cu12", "vulkan"))
+    parser.add_argument("variant", choices=("cu11", "cu12", "vulkan"))
     args = parser.parse_args()
     path = Path("pyproject.toml")
     config = tomllib.loads(path.read_text(encoding="utf-8"))
