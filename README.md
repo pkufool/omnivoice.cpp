@@ -4,7 +4,7 @@
 
 Generate speech locally from UTF-8 text with [OmniVoice](https://github.com/k2-fsa/OmniVoice). One C++17 command handles automatic voice selection, voice design and voice cloning. It writes a **24 kHz mono PCM16 WAV**. For cloning, add a reference WAV and its transcript.
 
-The runtime uses [ggml](https://github.com/ggml-org/ggml) on the CPU or [Apple GPU](#apple-gpu-metal), plus ICU. Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
+The runtime uses [ggml](https://github.com/ggml-org/ggml) and ICU. It runs on the CPU or a GPU through [Metal](#apple-gpu-metal), [CUDA or Vulkan](#cuda-and-vulkan). Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
 
 [Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
 
@@ -36,6 +36,28 @@ cmake --build build --target omnivoice-cli -j
 For an existing checkout, run `git submodule update --init --recursive` from the repository root before configuring. Repeat it after pulling changes to the ggml pin. GitHub's source ZIP omits the submodule contents.
 
 Run the remaining commands from the repository root. Keep the build directory intact when using the default shared-library build. The executable loads the native libraries from the build tree.
+
+### CUDA and Vulkan
+
+Enable the desired ggml backend at build time. Both options are off by default. The same model file works for CPU and GPU inference, including reference encoding and waveform decoding.
+
+| Backend | Build requirements | CMake option |
+| --- | --- | --- |
+| NVIDIA CUDA | CUDA Toolkit with `nvcc`, NVIDIA driver and CMake 3.18 or newer. Keep ggml's CUDA flash attention enabled. | `-DGGML_CUDA=ON` |
+| Vulkan | Vulkan headers, loader, compatible GPU driver and CMake 3.22.1 or newer. The first build fetches ggml's pinned shader compiler dependencies. | `-DGGML_VULKAN=ON` |
+
+For example, build with CUDA and run an existing converted model. For Vulkan, replace `-DGGML_CUDA=ON` with `-DGGML_VULKAN=ON`. Pass both options to include both backends in one build.
+
+```sh
+cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
+cmake --build build-gpu --target omnivoice-cli -j
+./build-gpu/bin/omnivoice-cli -m models/omnivoice.bin --backend gpu \
+    --language en -t "I could hear the birds singing outside my window." -o speech.wav
+```
+
+`--backend gpu` tries Metal, CUDA and Vulkan in that order. It selects the first visible device that supports the model's attention operation and initializes successfully. Use `--backend cuda`, `--backend vulkan` or `--backend metal` to require a specific backend. All four options fail if no matching GPU is available. The CLI reports the selected device, such as `CUDA0` or `Vulkan0`. The weights and each inference graph must fit on that device.
+
+Use `--cli build-gpu/bin/omnivoice-cli --backend gpu` with the [benchmark script](#reproduce-the-benchmark). On systems other than macOS, omitting `--backend` still selects CPU.
 
 ## Convert the model
 
@@ -121,7 +143,7 @@ Metal runs the transformer, Higgs reference encoder and waveform decoder. Tokeni
 
 Use `--backend cpu` to force CPU or `--backend metal` to require Metal and fail if unavailable. Automatic selection happens once at model load. If a later operation fails, the CLI reports the error and you can retry with `--backend cpu`.
 
-ggml enables Metal by default on macOS. Initial shader compilation can add several seconds to the first run. To re-enable Metal in an existing build, run `cmake -S . -B build -DGGML_METAL=ON` and rebuild. For a CPU-only build use `-DGGML_METAL=OFF`.
+ggml enables Metal by default on macOS. Initial shader compilation can add several seconds to the first run. To re-enable Metal in a build initially configured without it, run `cmake -S . -B build -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON` and rebuild. Embedding the shaders avoids a dependency on the standalone Metal compiler. To disable Metal, use `-DGGML_METAL=OFF`.
 
 ### Automatic voice selection
 
@@ -181,8 +203,8 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
 | `--instruct TEXT` | None | Voice attributes for voice design. |
 | `--duration F` | `0` | Positive values set the output length in seconds, in 40 ms frames. Zero enables estimation. |
 | `--speed F` | `1.0` | Positive multiplier for estimated speaking rate. Above 1 produces shorter audio. A fixed duration takes precedence. |
-| `--backend NAME` | `auto` | Prefer Metal on macOS when available, otherwise CPU. Use `cpu` or `metal` to force a backend. |
-| `--threads INT` | `4` | CPU backend threads. Does not tune Metal. |
+| `--backend NAME` | `auto` | Prefer Metal on macOS when available, otherwise CPU. Use `gpu` to require a GPU or select `cpu`, `metal`, `cuda` or `vulkan`. |
+| `--threads INT` | `4` | CPU backend threads. Does not tune GPU kernels. |
 | `--num-step INT` | `32` | Masked decoding steps. Fewer steps reduce work and can change intelligibility or speaker similarity. |
 | `--guidance-scale F` | `2.0` | Classifier-free guidance strength. Zero skips the unconditional pass. |
 | `--t-shift F` | `0.1` | Positive shift of the schedule that decides how many positions to fill each step. |
@@ -213,6 +235,10 @@ Apple M4 Pro, ggml 1.3.0, Release build, Q8_0 transformer with F16 Higgs. Each p
 | Metal | 32 | 0.5344 | 0.6270 | 0.8248 | 0.9192 |
 
 At 32 steps, Metal reduced end-to-end cloning time from 7.81 to 3.31 seconds. For two 4.16-second references, Metal matched 830/832 CPU encoder indices in English and 829/832 in Mandarin. Small numerical differences can change the generated voice. To reproduce the comparison, use the [benchmark command](#reproduce-the-benchmark) with the Q8_0/F16 model, `--threads 8 --steps 8 32`, and run once with `--backend cpu` and once with `--backend metal`.
+
+### Vulkan on macOS
+
+With the same M4 Pro, Q8_0/F16 model, 8 steps and input lengths, `--backend gpu` selected Vulkan in a build with Metal disabled. Using MoltenVK 1.4.2, the median end-to-end RTF was **0.4278 for synthesis** and **0.5815 for cloning**. The corresponding Metal run measured **0.2559** and **0.3741**. These figures apply to this Mac. Measure CUDA and native Vulkan on the target hardware.
 
 ### ggml upgrade
 
@@ -297,7 +323,7 @@ For quantized models, substitute the converted model path and use `--threads 8 -
 
 The [public C API](include/omnivoice.h) exposes the stages separately. See the [CLI implementation](examples/cli/cli.cpp) for error handling and ownership.
 
-- `omnivoice_init_from_file(path, 4)` selects the backend automatically. To choose explicitly, call `omnivoice_init_from_file_with_backend(path, 4, backend)` with `OMNIVOICE_BACKEND_CPU`, `OMNIVOICE_BACKEND_METAL` or `OMNIVOICE_BACKEND_AUTO`. Check for a null result before use. `omnivoice_backend_name(ctx)` returns the selected ggml device name. Reuse the context to avoid reloading weights.
+- `omnivoice_init_from_file(path, 4)` uses `OMNIVOICE_BACKEND_AUTO`. To require a GPU, call `omnivoice_init_from_file_with_backend(path, 4, OMNIVOICE_BACKEND_GPU)`. To pin a backend, pass `OMNIVOICE_BACKEND_CPU`, `OMNIVOICE_BACKEND_METAL`, `OMNIVOICE_BACKEND_CUDA` or `OMNIVOICE_BACKEND_VULKAN`. Check for a null result before use. `omnivoice_backend_name(ctx)` returns the selected ggml device name. Reuse the context to avoid reloading weights.
 - Optionally encode the reference with `omnivoice_encode_wav` or `omnivoice_encode_audio`. Reuse those in-memory values when the speaker stays the same.
 - Start with `omnivoice_default_params`, call `omnivoice_generate` and then `omnivoice_decode_audio`. The decoded buffer holds raw mono float samples. Use `omnivoice_save_wav` for PCM16 output.
 - Release samples with `omnivoice_free_audio`, both sets of codebook indices with `omnivoice_free_ref_tokens` and the context with `omnivoice_free`.
@@ -313,7 +339,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-On a Mac with GPU access, configure with both `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` and `-DOMNIVOICE_TEST_METAL=ON` to enable `metal-inference`. It compares reference indices, one-step predictions and decoded samples against the CPU, and exercises multiple guided steps using a reference.
+For GPU integration tests, enable the matching ggml backend and configure with `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` and one or more of `-DOMNIVOICE_TEST_METAL=ON`, `-DOMNIVOICE_TEST_CUDA=ON` or `-DOMNIVOICE_TEST_VULKAN=ON`. Each test compares reference indices, one-step predictions and decoded samples against CPU results and exercises guided generation. The `gpu-cli` test also runs end-to-end synthesis with `--backend gpu`.
 
 ### Updating ggml
 
@@ -324,6 +350,7 @@ To test an upstream release, run `git -C ggml fetch origin --tags` and `git -C g
 | Symptom | What to check |
 | --- | --- |
 | CMake cannot find ICU | Install the development package and configure with `-DICU_ROOT=/path/to/icu`. On Homebrew use `-DICU_ROOT="$(brew --prefix icu4c)"`. |
+| GPU unavailable or unsupported operation | Check the build options, GPU driver and device visibility. For CUDA, ensure `GGML_CUDA_FA=ON`. Use `--backend cpu` to run the same model on CPU. |
 | Missing Higgs encoder, decoder or BPE merges | Reconvert from a complete checkpoint with the current converter. Leave `--no-encoder` off for cloning. |
 | Reference WAV fails to load | Check the format and duration limits above. Convert compressed audio to PCM WAV first. |
 | Output cannot be written | Create the parent directory and use a distinct `.wav` path. |

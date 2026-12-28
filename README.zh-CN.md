@@ -4,7 +4,7 @@
 
 用 C++17 在本地运行 [OmniVoice](https://github.com/k2-fsa/OmniVoice)。输入 UTF-8 文本，即可生成 **24 kHz、单声道、16 位 PCM 格式的 WAV 文件**。同一个命令行程序支持自动选择音色、用文字描述音色，以及通过参考录音克隆音色。
 
-推理使用 [ggml](https://github.com/ggml-org/ggml) 的 CPU 或 [Apple GPU](#apple-gpumetal) 后端，以及 ICU。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
+推理使用 [ggml](https://github.com/ggml-org/ggml) 和 ICU，支持 CPU 以及 [Metal](#apple-gpumetal)、[CUDA 和 Vulkan](#cuda-和-vulkan) GPU 后端。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
 
 [编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
 
@@ -36,6 +36,28 @@ cmake --build build --target omnivoice-cli -j
 如果已克隆仓库，请在配置前进入项目根目录，运行 `git submodule update --init --recursive`。后续拉取的提交若更新了 ggml 版本，也要再运行一次该命令。GitHub 提供的源码 ZIP 不包含子模块内容。
 
 下文命令均在项目根目录执行。默认构建方式会生成动态库，运行时程序会从构建目录加载这些库，请保留完整的构建目录。
+
+### CUDA 和 Vulkan
+
+CUDA 和 Vulkan 默认关闭，需要在编译时启用相应的 ggml 后端。CPU 和 GPU 可共用同一个模型文件。参考音频编码、语音生成和波形解码都可以在 GPU 上运行。
+
+| 后端 | 编译与运行环境 | CMake 选项 |
+| --- | --- | --- |
+| NVIDIA CUDA | 包含 `nvcc` 的 CUDA Toolkit、NVIDIA 驱动及 CMake 3.18 或更高版本。请保留 ggml 默认启用的 CUDA Flash Attention。 | `-DGGML_CUDA=ON` |
+| Vulkan | Vulkan 头文件、加载器、兼容的 GPU 驱动及 CMake 3.22.1 或更高版本。首次构建时会下载 ggml 指定版本的着色器编译器及其依赖。 | `-DGGML_VULKAN=ON` |
+
+以下示例启用 CUDA 并使用已转换的模型生成语音。如需 Vulkan，将 `-DGGML_CUDA=ON` 换成 `-DGGML_VULKAN=ON`。也可以同时传入这两个选项，在同一个程序中启用两种后端。
+
+```sh
+cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
+cmake --build build-gpu --target omnivoice-cli -j
+./build-gpu/bin/omnivoice-cli -m models/omnivoice.bin --backend gpu \
+    --language zh -t "推开窗户，我听见了远处的鸟鸣。" -o speech.wav
+```
+
+`--backend gpu` 按 Metal、CUDA、Vulkan 的顺序查找，选择第一个支持模型注意力算子且初始化成功的可见设备。也可用 `--backend cuda`、`--backend vulkan` 或 `--backend metal` 指定后端。这四种选项在找不到符合要求的 GPU 时都会报错退出。命令行会显示实际使用的设备名，例如 `CUDA0` 或 `Vulkan0`。单个设备需要有足够的可用内存来容纳模型权重和推理计算图。
+
+运行[性能测试脚本](#复现性能测试)时，使用 `--cli build-gpu/bin/omnivoice-cli --backend gpu`。在 macOS 以外的平台，省略 `--backend` 仍会使用 CPU。
 
 ## 转换模型
 
@@ -121,7 +143,7 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 可用 `--backend cpu` 强制使用 CPU，或用 `--backend metal` 强制使用 Metal，此时若 Metal 不可用，程序会报错退出。自动选择只在加载模型时进行一次。如果后续推理出错，可根据报错信息改用 `--backend cpu` 重试。
 
-ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能会多花几秒。若之前关闭过 Metal，请执行 `cmake -S . -B build -DGGML_METAL=ON` 并重新编译。只需要 CPU 时可使用 `-DGGML_METAL=OFF`。
+ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能会多花几秒。若最初配置时禁用了 Metal，请执行 `cmake -S . -B build -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON` 并重新编译。内嵌着色器后，构建时无需独立的 Metal 编译器。可用 `-DGGML_METAL=OFF` 禁用 Metal。
 
 ### 自动选择音色
 
@@ -181,8 +203,8 @@ ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能�
 | `--instruct TEXT` | 无 | 用于音色设计的文字描述。 |
 | `--duration F` | `0` | 正数指定时长，单位为秒，按 40 毫秒一帧生成。零表示自动估算。 |
 | `--speed F` | `1.0` | 自动估算时使用的语速倍率，必须大于零。大于 1 时语音更短。指定时长后此项不生效。 |
-| `--backend NAME` | `auto` | 在 macOS 上优先使用 Metal，不可用时回退到 CPU。可指定 `cpu` 或 `metal` 强制选择后端。 |
-| `--threads INT` | `4` | CPU 后端的推理线程数，对 Metal 无效。 |
+| `--backend NAME` | `auto` | 在 macOS 上优先使用 Metal，不可用时回退到 CPU。用 `gpu` 要求使用 GPU，或指定 `cpu`、`metal`、`cuda`、`vulkan`。 |
+| `--threads INT` | `4` | CPU 后端的推理线程数，不影响 GPU 内核。 |
 | `--num-step INT` | `32` | 迭代解码步数。减少步数可以缩短推理时间，也可能影响清晰度和音色相似度。 |
 | `--guidance-scale F` | `2.0` | 无分类器引导强度。设为零时跳过无条件分支。 |
 | `--t-shift F` | `0.1` | 正数，调整每一步填充位置的数量分布。 |
@@ -213,6 +235,10 @@ ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能�
 | Metal | 32 | 0.5344 | 0.6270 | 0.8248 | 0.9192 |
 
 在 32 步设置下，使用 Metal 将音色克隆的端到端耗时从 7.81 秒缩短到 3.31 秒。另用两段 4.16 秒的录音比较编码结果，Metal 与 CPU 一致的码本索引在英语录音中有 830/832 个，在普通话录音中有 829/832 个。微小的数值差异可能改变生成音色。要复测，请在[性能测试命令](#复现性能测试)中使用 Q8_0/F16 模型和 `--threads 8 --steps 8 32`，分别指定 `--backend cpu` 和 `--backend metal` 各运行一次。
+
+### macOS 上的 Vulkan 实测
+
+沿用上面的 M4 Pro、Q8_0/F16 模型、8 步设置和输入时长。在禁用 Metal 的构建中，`--backend gpu` 选中了 Vulkan。通过 MoltenVK 1.4.2 运行时，端到端 RTF 中位数为**普通合成 0.4278，音色克隆 0.5815**。同轮 Metal 测试分别为 **0.2559** 和 **0.3741**。这些数据只反映这台 Mac 的性能，CUDA 和原生 Vulkan 的速度需在目标硬件上实测。
 
 ### ggml 升级对比
 
@@ -302,7 +328,7 @@ python3 scripts/benchmark.py \
 
 [公共 C API](include/omnivoice.h) 提供分阶段调用接口。可参考[命令行实现](examples/cli/cli.cpp) 中的错误处理和资源管理方式。
 
-- `omnivoice_init_from_file(path, 4)` 会自动选择后端。也可调用 `omnivoice_init_from_file_with_backend(path, 4, backend)`，传入 `OMNIVOICE_BACKEND_CPU`、`OMNIVOICE_BACKEND_METAL` 或 `OMNIVOICE_BACKEND_AUTO`。使用前请检查返回值是否为空。可通过 `omnivoice_backend_name(ctx)` 查询实际使用的 ggml 设备名。复用上下文可以避免重复加载模型。
+- `omnivoice_init_from_file(path, 4)` 默认使用 `OMNIVOICE_BACKEND_AUTO`。如需强制使用 GPU，调用 `omnivoice_init_from_file_with_backend(path, 4, OMNIVOICE_BACKEND_GPU)`。也可传入 `OMNIVOICE_BACKEND_CPU`、`OMNIVOICE_BACKEND_METAL`、`OMNIVOICE_BACKEND_CUDA` 或 `OMNIVOICE_BACKEND_VULKAN` 指定后端。使用前请检查返回值是否为空。可通过 `omnivoice_backend_name(ctx)` 查询实际使用的 ggml 设备名。复用上下文可以避免重复加载模型。
 - 如需克隆，使用 `omnivoice_encode_wav` 读取文件，或用 `omnivoice_encode_audio` 传入单声道浮点采样。多次使用同一参考录音时可以复用内存中的编码结果。
 - 调用 `omnivoice_default_params` 获取默认参数，依次执行 `omnivoice_generate` 和 `omnivoice_decode_audio`。解码得到单声道浮点波形，调用 `omnivoice_save_wav` 可保存为 PCM16 WAV。
 - 使用 `omnivoice_free_audio` 释放波形，使用 `omnivoice_free_ref_tokens` 分别释放参考和生成的码本索引，最后调用 `omnivoice_free` 释放上下文。
@@ -318,7 +344,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-在可访问 GPU 的 Mac 上，同时添加 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` 和 `-DOMNIVOICE_TEST_METAL=ON`，即可启用 `metal-inference` 测试。该测试对比 CPU 和 Metal 的参考音频索引、单步预测以及解码波形，并验证带参考音频的多步引导生成。
+运行 GPU 集成测试时，请启用相应的 ggml 后端，并在配置时传入 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"`，再按需添加 `-DOMNIVOICE_TEST_METAL=ON`、`-DOMNIVOICE_TEST_CUDA=ON` 或 `-DOMNIVOICE_TEST_VULKAN=ON`。每项测试都会对比 CPU 和相应 GPU 后端的参考音频索引、单步预测和解码波形，并验证带参考音频的多步引导生成。`gpu-cli` 测试还会使用 `--backend gpu` 执行端到端语音合成。
 
 ### 更新 ggml
 
@@ -329,6 +355,7 @@ ctest --test-dir build --output-on-failure
 | 现象 | 处理方法 |
 | --- | --- |
 | CMake 找不到 ICU | 安装开发库并指定 `-DICU_ROOT=/path/to/icu`。使用 Homebrew 时可以传入 `-DICU_ROOT="$(brew --prefix icu4c)"`。 |
+| GPU 不可用或不支持某个算子 | 检查编译选项、显卡驱动和设备可见性。使用 CUDA 时请确认 `GGML_CUDA_FA=ON`。可用 `--backend cpu` 在 CPU 上运行同一模型。 |
 | 缺少 Higgs 编码器、解码器或 BPE 合并规则 | 使用当前转换脚本和完整原始模型重新转换。需要克隆时请省略 `--no-encoder`。 |
 | 无法读取参考音频 | 检查格式和时长是否符合要求，压缩音频请先转换为 PCM WAV。 |
 | 无法写入输出 | 确保父目录已存在，并使用与输入文件不同的 `.wav` 路径。 |

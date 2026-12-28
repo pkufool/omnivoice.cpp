@@ -33,7 +33,7 @@ def measure(command, output, *, include_backend=False):
                inference_rtf=inference / audio, wall_rtf=elapsed / audio)
     if not include_backend:
         return row
-    backend = re.search(r"^omnivoice-cli: .* backend: (\S+)", log, re.MULTILINE)
+    backend = re.search(r"^omnivoice-cli: .* backend: ([A-Za-z]+)", log, re.MULTILINE)
     if not backend:
         raise SystemExit("Missing CLI backend. Rebuild omnivoice-cli before benchmarking.")
     return backend.group(1).lower(), row
@@ -43,7 +43,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", default="build/bin/omnivoice-cli")
     parser.add_argument("-m", "--model", required=True)
-    parser.add_argument("--backend", choices=("auto", "cpu", "metal"), default="auto")
+    parser.add_argument("--backend", choices=("auto", "cpu", "gpu", "metal", "cuda", "vulkan"), default="auto")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--steps", nargs="+", type=int, default=[32, 8])
     parser.add_argument("--runs", type=int, default=3)

@@ -192,7 +192,7 @@ static bool supported_weight_type(int32_t type) {
     }
 }
 
-// Metal flash attention requires both device support and a compatible head size.
+// GPU flash attention requires both device support and a compatible head size.
 // Probe the operation before committing the model weights to a device.
 static bool supports_attention(ggml_backend_dev_t device, int head_dim) {
     ggml_context_ptr ctx(ggml_init({2 * ggml_tensor_overhead(), nullptr, true}));
@@ -202,20 +202,43 @@ static bool supports_attention(ggml_backend_dev_t device, int head_dim) {
     return ggml_backend_dev_supports_op(device, attn);
 }
 
+static ggml_backend_t try_gpu(const char * registry, int head_dim) {
+    auto * reg = ggml_backend_reg_by_name(registry);
+    if (!reg) return nullptr;
+    for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
+        auto * device = ggml_backend_reg_dev_get(reg, i);
+        if (!supports_attention(device, head_dim)) continue;
+        if (auto * backend = ggml_backend_dev_init(device, nullptr)) return backend;
+    }
+    return nullptr;
+}
+
 static ggml_backend_t init_backend(omnivoice_backend requested, int head_dim) {
-    bool try_metal = requested == OMNIVOICE_BACKEND_METAL;
+    // Only AUTO may fall back to CPU. A GPU benchmark must actually use a GPU.
+    if (requested == OMNIVOICE_BACKEND_AUTO) {
 #if defined(__APPLE__) && TARGET_OS_OSX
-    try_metal = try_metal || requested == OMNIVOICE_BACKEND_AUTO;
+        if (auto * metal = try_gpu("MTL", head_dim)) return metal;
 #endif
-    if (try_metal) {
-        auto * device = ggml_backend_dev_by_name("MTL0");
-        if (device && supports_attention(device, head_dim)) {
-            if (auto * metal = ggml_backend_dev_init(device, nullptr)) return metal;
+    } else if (requested != OMNIVOICE_BACKEND_CPU) {
+        static constexpr struct {
+            omnivoice_backend type;
+            const char * registry;
+            const char * name;
+            const char * option;
+        } drivers[] = {
+            {OMNIVOICE_BACKEND_METAL,  "MTL",    "Metal",  "GGML_METAL"},
+            {OMNIVOICE_BACKEND_CUDA,   "CUDA",   "CUDA",   "GGML_CUDA"},
+            {OMNIVOICE_BACKEND_VULKAN, "Vulkan", "Vulkan", "GGML_VULKAN"},
+        };
+        for (const auto & driver : drivers) {
+            if (requested != OMNIVOICE_BACKEND_GPU && requested != driver.type) continue;
+            if (auto * gpu = try_gpu(driver.registry, head_dim)) return gpu;
+            if (requested == driver.type) {
+                throw std::runtime_error(std::string(driver.name) + " unavailable for this model. Rebuild with -D" +
+                    driver.option + "=ON and check device access, or select the CPU backend.");
+            }
         }
-        if (requested == OMNIVOICE_BACKEND_METAL) {
-            throw std::runtime_error(
-                "Metal unavailable for this model. Use a compatible Mac with -DGGML_METAL=ON or select the CPU backend.");
-        }
+        throw std::runtime_error("GPU unavailable for this model. Enable a compatible Metal, CUDA or Vulkan device.");
     }
     auto * cpu = ggml_backend_cpu_init();
     if (!cpu) throw std::runtime_error("failed to initialize CPU backend");
@@ -718,8 +741,7 @@ struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int
 struct omnivoice_context * omnivoice_init_from_file_with_backend(
         const char * path_model, int n_threads, omnivoice_backend backend) {
     if (!path_model || n_threads < 1 || n_threads > GGML_MAX_N_THREADS) return nullptr;
-    if (backend != OMNIVOICE_BACKEND_AUTO && backend != OMNIVOICE_BACKEND_CPU &&
-            backend != OMNIVOICE_BACKEND_METAL) return nullptr;
+    if (backend < OMNIVOICE_BACKEND_CPU || backend > OMNIVOICE_BACKEND_VULKAN) return nullptr;
     try {
         auto ctx = std::make_unique<omnivoice_context>();
         omnivoice_model_load(path_model, *ctx, backend);

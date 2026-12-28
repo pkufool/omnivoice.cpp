@@ -36,7 +36,7 @@ int main(int argc, char ** argv) {
     if (!ctx) return 1;
     const char * device = omnivoice_backend_name(ctx.get());
     fprintf(stderr, "omnivoice-cli: %s backend: %s%s\n", omnivoice_print_system_info(),
-            std::string_view(device) == "MTL0" ? "Metal " : "", device);
+            std::string_view(device).substr(0, 3) == "MTL" ? "Metal " : "", device);
     if (!omnivoice_has_decoder(ctx.get())) {
         fprintf(stderr, "Model has no Higgs decoder. Reconvert with the audio_tokenizer directory.\n");
         return 1;

@@ -42,14 +42,18 @@ enum omnivoice_backend {
     OMNIVOICE_BACKEND_CPU = 0,
     OMNIVOICE_BACKEND_METAL = 1,
     OMNIVOICE_BACKEND_AUTO = 2,
+    OMNIVOICE_BACKEND_GPU = 3,
+    OMNIVOICE_BACKEND_CUDA = 4,
+    OMNIVOICE_BACKEND_VULKAN = 5,
 };
 
 // The default (AUTO) selects Metal on macOS when available and CPU otherwise.
-// An explicit CPU or Metal request returns NULL if that backend is unavailable.
+// GPU requires a compatible Metal, CUDA or Vulkan device. Explicit backend
+// requests return NULL if the requested backend is unavailable.
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads);
 struct omnivoice_context * omnivoice_init_from_file_with_backend(
     const char * path_model, int n_threads, enum omnivoice_backend backend);
-// Borrowed ggml device name (e.g. "CPU" or "MTL0"), or NULL for a null context.
+// Borrowed ggml device name (e.g. "CPU", "MTL0", "CUDA0" or "Vulkan0"), or NULL for a null context.
 const char * omnivoice_backend_name(const struct omnivoice_context * ctx);
 void omnivoice_free(struct omnivoice_context * ctx);
 

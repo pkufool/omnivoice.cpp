@@ -104,13 +104,14 @@ static void test_encoder(const char * model) {
     std::remove(path);
 }
 
-static void test_metal(const char * model) {
+static void test_gpu(const char * model, omnivoice_backend backend, const char * device_prefix) {
     auto * cpu = omnivoice_init_from_file_with_backend(model, 4, OMNIVOICE_BACKEND_CPU);
-    auto * gpu = omnivoice_init_from_file(model, 4);
+    auto * gpu = backend == OMNIVOICE_BACKEND_AUTO ? omnivoice_init_from_file(model, 4) :
+                omnivoice_init_from_file_with_backend(model, 4, backend);
     CHECK(cpu && std::string(omnivoice_backend_name(cpu)) == "CPU");
-    CHECK(gpu && std::string(omnivoice_backend_name(gpu)) == "MTL0");
+    CHECK(gpu && std::string(omnivoice_backend_name(gpu)).find(device_prefix) == 0);
 
-    const char * path = "test-metal.wav";
+    const char * path = "test-gpu.wav";
     write_stereo(path, 5 * 1920 + 47);
     auto encode = [&](omnivoice_context * ctx) {
         int32_t * ids = nullptr;
@@ -123,9 +124,8 @@ static void test_metal(const char * model) {
     auto ref = encode(gpu);
     auto expected = encode(cpu);
     std::remove(path);
-    int matches = 0;
-    for (size_t i = 0; i < ref.size(); ++i) matches += ref[i] == expected[i];
-    CHECK(matches >= 36);
+    int encoder_matches = 0;
+    for (size_t i = 0; i < ref.size(); ++i) encoder_matches += ref[i] == expected[i];
 
     // Compare a single greedy pass before small backend differences can
     // propagate through later steps. Also exercise guided graph reuse.
@@ -145,9 +145,8 @@ static void test_metal(const char * model) {
     };
     auto actual = generate(gpu, false);
     expected = generate(cpu, false);
-    matches = 0;
+    int matches = 0;
     for (size_t i = 0; i < actual.size(); ++i) matches += actual[i] == expected[i];
-    CHECK(matches >= 120);
 
     // Give both decoders identical generated indices to isolate PCM error.
     auto ids = generate(gpu, true);
@@ -162,6 +161,10 @@ static void test_metal(const char * model) {
         energy += a[i] * a[i];
         error += (a[i] - b[i]) * (a[i] - b[i]);
     }
+    fprintf(stderr, "%s encoder %d/%zu, predictions %d/%zu, relative PCM error %.6f\n",
+            omnivoice_backend_name(gpu), encoder_matches, ref.size(), matches, actual.size(), std::sqrt(error / energy));
+    CHECK(encoder_matches >= 36);
+    CHECK(matches >= 120);
     CHECK(energy > 0 && error < 0.01 * energy);
     omnivoice_free_audio(a);
     omnivoice_free_audio(b);
@@ -170,7 +173,12 @@ static void test_metal(const char * model) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc == 3 && std::string(argv[2]) == "--metal") test_metal(argv[1]);
-    else if (argc > 1) test_encoder(argv[1]);
+    if (argc == 3) {
+        const std::string arg = argv[2];
+        if (arg == "--metal") test_gpu(argv[1], OMNIVOICE_BACKEND_AUTO, "MTL");
+        else if (arg == "--cuda") test_gpu(argv[1], OMNIVOICE_BACKEND_CUDA, "CUDA");
+        else if (arg == "--vulkan") test_gpu(argv[1], OMNIVOICE_BACKEND_VULKAN, "Vulkan");
+        else return 1;
+    } else if (argc > 1) test_encoder(argv[1]);
     else test_audio();
 }

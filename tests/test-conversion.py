@@ -234,7 +234,7 @@ def main(cli):
             assert result.returncode == 1 and message in result.stderr, result.stderr
 
         # Without a GPU, the default and explicit auto must match forced CPU.
-        no_gpu = {**os.environ, "GGML_METAL_DEVICES": "0"}
+        no_gpu = {**os.environ, "GGML_METAL_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "-1", "GGML_DISABLE_VULKAN": "1"}
         cpu_wav = wav.read_bytes()
         for options in ([], ["--backend", "auto"]):
             wav.unlink()
@@ -242,8 +242,10 @@ def main(cli):
             assert b"backend: CPU" in result.stderr and wav.read_bytes() == cpu_wav
 
         # Explicit GPU requests must never silently fall back to CPU execution.
-        disabled = subprocess.run([*base, "--backend", "metal", "-o", wav], capture_output=True, env=no_gpu)
-        assert disabled.returncode == 1 and b"Metal unavailable" in disabled.stderr
+        for name in ("GPU", "Metal", "CUDA", "Vulkan"):
+            disabled = subprocess.run([*base, "--backend", name.lower(), "-o", wav], capture_output=True, env=no_gpu)
+            assert disabled.returncode == 1 and f"{name} unavailable".encode() in disabled.stderr, disabled.stderr
+            assert wav.read_bytes() == cpu_wav
 
         old_output = directory / "speech.bin"
         reject(["-o", old_output], b".wav")

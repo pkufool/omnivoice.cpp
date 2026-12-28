@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <string_view>
 
 void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "\n");
@@ -29,8 +30,9 @@ void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "       --pos-temp F         position temperature (default: 5.0)\n");
     fprintf(stderr, "       --class-temp F       class temperature (default: 0.0)\n");
     fprintf(stderr, "       --no-denoise         disable denoise token\n");
-    fprintf(stderr, "       --backend NAME       auto (default), cpu or metal\n");
+    fprintf(stderr, "       --backend NAME       auto (default), cpu, gpu, metal, cuda or vulkan\n");
     fprintf(stderr, "                            auto uses Metal when available on macOS, otherwise CPU\n");
+    fprintf(stderr, "                            gpu requires a compatible Metal, CUDA or Vulkan device\n");
     fprintf(stderr, "       --threads INT        CPU threads (default: 4)\n");
     fprintf(stderr, "\n");
 }
@@ -81,9 +83,13 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         else if (arg == "--language")       params.language = value;
         else if (arg == "--instruct")       params.instruct = value;
         else if (arg == "--backend") {
-            if (std::string(value) == "auto") params.backend = OMNIVOICE_BACKEND_AUTO;
-            else if (std::string(value) == "cpu") params.backend = OMNIVOICE_BACKEND_CPU;
-            else if (std::string(value) == "metal") params.backend = OMNIVOICE_BACKEND_METAL;
+            const std::string_view name(value);
+            if (name == "auto") params.backend = OMNIVOICE_BACKEND_AUTO;
+            else if (name == "cpu") params.backend = OMNIVOICE_BACKEND_CPU;
+            else if (name == "gpu") params.backend = OMNIVOICE_BACKEND_GPU;
+            else if (name == "metal") params.backend = OMNIVOICE_BACKEND_METAL;
+            else if (name == "cuda") params.backend = OMNIVOICE_BACKEND_CUDA;
+            else if (name == "vulkan") params.backend = OMNIVOICE_BACKEND_VULKAN;
             else valid = false;
         }
         else if (arg == "--num-step")       valid = parse_int(value, p.num_step);
