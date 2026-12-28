@@ -30,7 +30,8 @@ def install(root):
         download("redistrib_12.8.1.json",
                  "249e28a83008d711d5f72880541c8be6253f6d61608461de4fcb715554a6cf17", manifest)
         packages = json.loads(manifest.read_bytes())
-        for name in ("cuda_nvcc", "cuda_cccl", "cuda_cudart", "libcublas"):
+        # ggml includes nvml.h even though it loads the driver library at runtime.
+        for name in ("cuda_nvcc", "cuda_cccl", "cuda_cudart", "cuda_nvml_dev", "libcublas"):
             package = packages[name][target]
             archive = Path(tmp) / Path(package["relative_path"]).name
             print(f"Installing {archive.name}", flush=True)
