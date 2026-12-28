@@ -55,6 +55,8 @@ cmake --build build-gpu --target omnivoice-cli -j
     --language zh -t "推开窗户，我听见了远处的鸟鸣。" -o speech.wav
 ```
 
+CUDA 11.8 的 wheel 在 Linux 上使用 GCC 11，在 Windows 上使用 MSVC 14.38。对于计算能力 7.5 及以上的 GPU，可在 CMake 配置命令中添加 `-DCMAKE_CUDA_ARCHITECTURES=75-virtual`，与 wheel 使用相同的编译目标。这样可以避免 Linux 下为 Hopper 编译时，ggml 调用 CUDA 11.8 缺少的设备函数而导致编译失败。
+
 默认使用 `--backend auto`，依次尝试 **Metal（macOS）、CUDA（NVIDIA 显卡）和 Vulkan**，选择第一个支持模型注意力算子且初始化成功的可见设备。如果没有可用的 GPU，就回退到 CPU。命令行会显示实际使用的设备名，例如 `Metal MTL0`、`CUDA0`、`Vulkan0` 或 `CPU`。单个设备需要有足够的可用内存来容纳模型权重和推理计算图。
 
 用 `--backend gpu` 强制使用 GPU，或用 `--backend cuda`、`--backend vulkan`、`--backend metal` 指定后端。这四种选项在找不到符合要求的 GPU 时都会报错退出。如果只想测试 GPU 性能，请向[性能测试脚本](#复现性能测试)传入 `--cli build-gpu/bin/omnivoice-cli --backend gpu`。

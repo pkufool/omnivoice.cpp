@@ -33,5 +33,3 @@ if (GGML_VULKAN AND NOT GGML_VULKAN_SHADERC_SOURCE_DIR AND SKBUILD)
                 DESTINATION "omnivoice_cpp.licenses/${dep}" COMPONENT python OPTIONAL)
     endforeach()
 endif()
-
-target_link_options(omnivoice_cpp PRIVATE /MAP)

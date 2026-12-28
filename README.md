@@ -55,6 +55,8 @@ cmake --build build-gpu --target omnivoice-cli -j
     --language en -t "I could hear the birds singing outside my window." -o speech.wav
 ```
 
+For CUDA 11.8, the wheel builds use GCC 11 on Linux and MSVC 14.38 on Windows. Add `-DCMAKE_CUDA_ARCHITECTURES=75-virtual` to the configure command to match the wheels on GPUs with compute capability 7.5 or newer. This avoids a Linux build failure when ggml targets Hopper and calls device functions missing from CUDA 11.8.
+
 The default `--backend auto` tries **Metal on macOS, CUDA on NVIDIA GPUs, then Vulkan**. It selects the first visible device that supports the model's attention operation and initializes successfully. If none qualifies, it uses the CPU. The CLI reports the selected device, such as `Metal MTL0`, `CUDA0`, `Vulkan0` or `CPU`. The weights and each inference graph must fit on that device.
 
 Use `--backend gpu` to require a GPU or `--backend cuda`, `--backend vulkan` or `--backend metal` to require a specific backend. All four options fail if no matching GPU is available. For GPU-only measurements, pass `--cli build-gpu/bin/omnivoice-cli --backend gpu` to the [benchmark script](#reproduce-the-benchmark).

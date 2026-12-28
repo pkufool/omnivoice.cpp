@@ -18,8 +18,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: compiler-control, runner: windows-2022, toolset: '14.38' }
+          - { platform: linux-x86_64, runner: ubuntu-24.04 }
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { platform: macos-arm64, runner: macos-15 }
+          - { platform: macos-x86_64, runner: macos-15-intel }
+          - { platform: windows-amd64, runner: windows-2025 }
+          - { platform: linux-x86_64-cu11, runner: ubuntu-24.04, variant: cu11 }
           - { platform: windows-amd64-cu11, runner: windows-2022, variant: cu11, toolset: '14.38' }
+          - { platform: linux-x86_64-cu12, runner: ubuntu-24.04, variant: cu12 }
+          # CUDA 12.8 requires the VS 2022 toolchain (MSVC < 19.50).
+          - { platform: windows-amd64-cu12, runner: windows-2022, variant: cu12 }
+          - { platform: linux-x86_64-vulkan, runner: ubuntu-24.04, variant: vulkan }
+          - { platform: windows-amd64-vulkan, runner: windows-2025, variant: vulkan }
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,7 +64,7 @@ jobs:
       # The current VS 2022 toolset is too new for nvcc 11.8. The preinstalled
       # v142 toolset crashes in CPU synthesis even without the CUDA backend.
       - name: Install MSVC 14.38 for CUDA 11.8
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.variant == 'cu11'
         shell: pwsh
         run: |
           $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
@@ -67,7 +77,7 @@ jobs:
           }
 
       - name: Set up MSVC for Ninja
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.variant
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           toolset: ${{ matrix.toolset }}
@@ -81,11 +91,6 @@ jobs:
       - name: Build, repair and test installed wheels
         shell: bash
         run: |
-          export PYTHONFAULTHANDLER=1 PYTHONUNBUFFERED=1
-          if [[ '${{ matrix.platform }}' == 'compiler-control' ]]; then
-            export CIBW_BUILD='cp39-*' CMAKE_GENERATOR=Ninja
-            python -m pip install ninja==1.13.2
-          fi
           python -m pip install cibuildwheel==4.4.0
           python -m cibuildwheel --output-dir wheelhouse 2>&1 | tee "$RUNNER_TEMP/wheels.log"
           du -h wheelhouse/*.whl >> "$GITHUB_STEP_SUMMARY"
@@ -94,40 +99,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          grep -Ei 'Windows fatal|Fatal Python|test-(server|python)[.]py.+line |site-packages.+[.]py.+line |^Last test:|omnivoice_cpp.+[.]py.+line |[.]py.+line [0-9]+, in _load_runtime|Building cp3|backend: CPU|^[(].cpu.|^Ran [0-9]+ tests|^Done! Output:|^omnivoice: cannot load' "$RUNNER_TEMP/wheels.log" |
-            tail -12 | cut -c1-280 | sed 's/^/::error::/' || true
           grep -Ei 'error[: ]|failed:|exception:|fatal:|not found' "$RUNNER_TEMP/wheels.log" |
             tail -12 | cut -c1-400 | sed 's/^/::error::/' || true
 
-      - name: Identify the failing module for native crashes
-        if: failure()
-        shell: pwsh
-        run: |
-          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue |
-            Where-Object { $_.Properties[0].Value -match '^(python|omnivoice-cli|omnivoice-server).exe$' } |
-            ForEach-Object {
-              $name = $_.Properties[3].Value
-              $rva = $_.Properties[7].Value
-              Write-Host "::error::Faulting module $name at $rva"
-              if ($name -like 'omnivoice*.pyd') {
-                $map = Get-ChildItem build/gpu -Recurse -Filter '*.map' | Where-Object Name -like 'omnivoice_cpp*' | Select-Object -First 1
-                if ($map) {
-                  $target = [Convert]::ToInt64($rva,16)
-                  $distance = [long]::MaxValue
-                  foreach ($line in [IO.File]::ReadLines($map.FullName)) {
-                    if ($line -match 'Preferred load address is ([0-9a-f]+)') { $base = [Convert]::ToInt64($Matches[1],16) }
-                    if ($line -match '^ +[0-9a-f]+:[0-9a-f]+ +([^ ]+) +([0-9a-f]{16}) ') {
-                      $delta = $target + $base - [Convert]::ToInt64($Matches[2],16)
-                      if ($delta -ge 0 -and $delta -lt $distance) { $symbol = $Matches[1]; $distance=$delta }
-                    }
-                  }
-                  Write-Host "::error::Nearest symbol $symbol offset $distance"
-                }
-              }
-            }
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.variant
         with:
           name: wheels-${{ matrix.platform }}
           path: wheelhouse/*.whl
