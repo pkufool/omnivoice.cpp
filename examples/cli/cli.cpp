@@ -24,15 +24,17 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
-    // CPU repacking emits a debug line for every quantized projection.
+    // Keep warnings and errors, without per-kernel or device startup logs.
     ggml_log_set([](ggml_log_level level, const char * message, void *) {
-        if (level != GGML_LOG_LEVEL_DEBUG) std::fputs(message, stderr);
+        if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) std::fputs(message, stderr);
     }, nullptr);
-    fprintf(stderr, "omnivoice-cli: %s\n", omnivoice_print_system_info());
     const auto start = timer::now();
     std::unique_ptr<omnivoice_context, decltype(&omnivoice_free)> ctx(
-        omnivoice_init_from_file(params.model_path.c_str(), params.gen_params.n_threads), omnivoice_free);
+        omnivoice_init_from_file_with_backend(params.model_path.c_str(), params.gen_params.n_threads, params.backend),
+        omnivoice_free);
     if (!ctx) return 1;
+    fprintf(stderr, "omnivoice-cli: %s backend: %s%s\n", omnivoice_print_system_info(),
+            params.backend == OMNIVOICE_BACKEND_METAL ? "Metal " : "", omnivoice_backend_name(ctx.get()));
     if (!omnivoice_has_decoder(ctx.get())) {
         fprintf(stderr, "Model has no Higgs decoder. Reconvert with the audio_tokenizer directory.\n");
         return 1;

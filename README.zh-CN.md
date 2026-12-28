@@ -4,7 +4,7 @@
 
 用 C++17 在本地运行 [OmniVoice](https://github.com/k2-fsa/OmniVoice)。输入 UTF-8 文本，即可生成 **24 kHz、单声道、16 位 PCM 格式的 WAV 文件**。同一个命令行程序支持自动选择音色、用文字描述音色，以及通过参考录音克隆音色。
 
-推理使用 [ggml](https://github.com/ggml-org/ggml) CPU 后端和 ICU。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
+推理使用 [ggml](https://github.com/ggml-org/ggml) 的 CPU 或 [Apple GPU](#apple-gpumetal) 后端，以及 ICU。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
 
 [编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
 
@@ -107,6 +107,18 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 ## 合成语音
 
+### Apple GPU（Metal）
+
+在搭载 Apple 芯片的 Mac 上，为合成或克隆命令添加 `--backend metal`，即可用 GPU 运行 Transformer、Higgs 参考音频编码器和波形解码器。分词、采样、音频重采样及 WAV 读写仍由 CPU 完成。两种后端可共用同一个模型文件。
+
+```sh
+./build/bin/omnivoice-cli -m models/omnivoice-q8_0-higgs-f16.bin \
+    --backend metal --num-step 8 --language zh \
+    -t "推开窗户，我听见了远处的鸟鸣。" -o metal.wav
+```
+
+启用成功后，命令行会显示 `Metal MTL0`。首次运行时，编译着色器可能会多花几秒。ggml 在 macOS 上默认启用 Metal。若之前关闭过，请执行 `cmake -S . -B build -DGGML_METAL=ON` 并重新编译。只需要 CPU 时可使用 `-DGGML_METAL=OFF`。若 GPU 不可用或缺少所需算子，程序会报错并退出，可改用 `--backend cpu` 运行。
+
 ### 自动选择音色
 
 ```sh
@@ -165,7 +177,8 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 | `--instruct TEXT` | 无 | 用于音色设计的文字描述。 |
 | `--duration F` | `0` | 正数指定时长，单位为秒，按 40 毫秒一帧生成。零表示自动估算。 |
 | `--speed F` | `1.0` | 自动估算时使用的语速倍率，必须大于零。大于 1 时语音更短。指定时长后此项不生效。 |
-| `--threads INT` | `4` | CPU 推理线程数。 |
+| `--backend NAME` | `cpu` | 选择 `cpu` 或 `metal` 运行所有推理计算图。 |
+| `--threads INT` | `4` | CPU 后端的推理线程数，对 Metal 无效。 |
 | `--num-step INT` | `32` | 迭代解码步数。减少步数可以缩短推理时间，也可能影响清晰度和音色相似度。 |
 | `--guidance-scale F` | `2.0` | 无分类器引导强度。设为零时跳过无条件分支。 |
 | `--t-shift F` | `0.1` | 正数，调整每一步填充位置的数量分布。 |
@@ -183,6 +196,19 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 - **推理 RTF** 由命令行程序输出。计时涵盖读取和编码参考音频（如有）、文本处理、Transformer 生成和波形解码，不含加载模型及写入 WAV 的时间。
 - **端到端 RTF** 由 [scripts/benchmark.py](scripts/benchmark.py) 测量。每次启动新的进程，计时从启动开始，直到进程退出，包含加载模型、写入 WAV 和释放资源。分母取输出 WAV 的实际时长，参考音频时长不计入分母。
+
+### CPU 与 Metal 对比
+
+测试使用 Apple M4 Pro、ggml 1.3.0、Release 构建、Q8_0 Transformer 和 F16 Higgs。每次生成 3.60 秒英文语音，克隆时使用 4.16 秒的参考音频。CPU 使用 8 个线程。每组预热一次，再启动三个独立进程，取三次结果的中位数。Metal 首次初始化和加载模型共用时 5.76 秒，其中包含着色器编译。后续启动的加载时间约为 0.30 秒。
+
+| 后端 | 步数 | 合成推理 RTF | 合成端到端 RTF | 克隆推理 RTF | 克隆端到端 RTF |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 8 | 0.3083 | 0.4087 | 0.6642 | 0.7666 |
+| Metal | 8 | 0.1611 | 0.2505 | 0.2816 | 0.3736 |
+| CPU | 32 | 1.1899 | 1.2978 | 2.0652 | 2.1695 |
+| Metal | 32 | 0.5344 | 0.6270 | 0.8248 | 0.9192 |
+
+在 32 步设置下，使用 Metal 将音色克隆的端到端耗时从 7.81 秒缩短到 3.31 秒。另用两段 4.16 秒的录音比较编码结果，Metal 与 CPU 一致的码本索引在英语录音中有 830/832 个，在普通话录音中有 829/832 个。微小的数值差异可能改变生成音色。要复测，请在[性能测试命令](#复现性能测试)中使用 Q8_0/F16 模型和 `--threads 8 --steps 8 32`，分别指定 `--backend cpu` 和 `--backend metal` 各运行一次。
 
 ### ggml 升级对比
 
@@ -272,7 +298,7 @@ python3 scripts/benchmark.py \
 
 [公共 C API](include/omnivoice.h) 提供分阶段调用接口。可参考[命令行实现](examples/cli/cli.cpp) 中的错误处理和资源管理方式。
 
-- 调用 `omnivoice_init_from_file` 创建上下文。连续处理多个请求时，复用上下文可以避免重复加载模型。
+- 用 `omnivoice_init_from_file(path, 4)` 创建 CPU 上下文，或用 `omnivoice_init_from_file_with_backend(path, 4, OMNIVOICE_BACKEND_METAL)` 创建 Metal 上下文。使用前请检查返回值是否为空。可通过 `omnivoice_backend_name(ctx)` 查询实际使用的 ggml 设备名。复用上下文可以避免重复加载模型。
 - 如需克隆，使用 `omnivoice_encode_wav` 读取文件，或用 `omnivoice_encode_audio` 传入单声道浮点采样。多次使用同一参考录音时可以复用内存中的编码结果。
 - 调用 `omnivoice_default_params` 获取默认参数，依次执行 `omnivoice_generate` 和 `omnivoice_decode_audio`。解码得到单声道浮点波形，调用 `omnivoice_save_wav` 可保存为 PCM16 WAV。
 - 使用 `omnivoice_free_audio` 释放波形，使用 `omnivoice_free_ref_tokens` 分别释放参考和生成的码本索引，最后调用 `omnivoice_free` 释放上下文。
@@ -287,6 +313,8 @@ cmake -S . -B build -DBUILD_TESTING=ON \
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+在可访问 GPU 的 Mac 上，同时添加 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` 和 `-DOMNIVOICE_TEST_METAL=ON`，即可启用 `metal-inference` 测试。该测试对比 CPU 和 Metal 的参考音频索引、单步预测以及解码波形，并验证带参考音频的多步引导生成。
 
 ### 更新 ggml
 

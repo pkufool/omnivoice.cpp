@@ -4,7 +4,7 @@
 
 Generate speech locally from UTF-8 text with [OmniVoice](https://github.com/k2-fsa/OmniVoice). One C++17 command handles automatic voice selection, voice design and voice cloning. It writes a **24 kHz mono PCM16 WAV**. For cloning, add a reference WAV and its transcript.
 
-The runtime uses the [ggml](https://github.com/ggml-org/ggml) CPU backend and ICU. Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
+The runtime uses [ggml](https://github.com/ggml-org/ggml) on the CPU or [Apple GPU](#apple-gpu-metal), plus ICU. Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
 
 [Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
 
@@ -107,6 +107,18 @@ The converter reduces the precision of the decoder convolutions, HuBERT, the sem
 
 ## Generate speech
 
+### Apple GPU (Metal)
+
+On Apple silicon, add `--backend metal` to any synthesis or cloning command. Metal runs the transformer, Higgs reference encoder and waveform decoder. Tokenization, sampling, audio resampling and WAV I/O stay on the CPU. Both backends read the same model files.
+
+```sh
+./build/bin/omnivoice-cli -m models/omnivoice-q8_0-higgs-f16.bin \
+    --backend metal --num-step 8 --language en \
+    -t "I could hear the birds singing outside my window." -o metal.wav
+```
+
+The CLI reports `Metal MTL0` on success. Initial shader compilation can add several seconds to the first run. ggml enables Metal by default on macOS. To re-enable it in an existing build, run `cmake -S . -B build -DGGML_METAL=ON` and rebuild. For a CPU-only build use `-DGGML_METAL=OFF`. If the requested GPU or a required operation is unavailable, the command fails with a diagnostic. Use `--backend cpu` to run on the CPU.
+
 ### Automatic voice selection
 
 ```sh
@@ -165,7 +177,8 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
 | `--instruct TEXT` | None | Voice attributes for voice design. |
 | `--duration F` | `0` | Positive values set the output length in seconds, in 40 ms frames. Zero enables estimation. |
 | `--speed F` | `1.0` | Positive multiplier for estimated speaking rate. Above 1 produces shorter audio. A fixed duration takes precedence. |
-| `--threads INT` | `4` | CPU threads for inference. |
+| `--backend NAME` | `cpu` | Choose `cpu` or `metal` for all inference graphs. |
+| `--threads INT` | `4` | CPU backend threads. Does not tune Metal. |
 | `--num-step INT` | `32` | Masked decoding steps. Fewer steps reduce work and can change intelligibility or speaker similarity. |
 | `--guidance-scale F` | `2.0` | Classifier-free guidance strength. Zero skips the unconditional pass. |
 | `--t-shift F` | `0.1` | Positive shift of the schedule that decides how many positions to fill each step. |
@@ -183,6 +196,19 @@ For a greedy comparison set both temperatures to zero. If a sentence sounds rush
 
 - **Inference RTF** in the CLI includes reference reading and encoding when used, text processing, transformer generation and waveform decoding. It excludes loading the model and writing the WAV.
 - **End-to-end RTF** from [scripts/benchmark.py](scripts/benchmark.py) times a fresh CLI process through exit, including startup, model loading, WAV writing and cleanup. It divides by the measured WAV duration. The reference clip never counts toward output duration.
+
+### CPU vs. Metal
+
+Apple M4 Pro, ggml 1.3.0, Release build, Q8_0 transformer with F16 Higgs. Each process produced 3.60 seconds of English speech. Cloning used a 4.16-second reference. We used 8 CPU threads and took the median of three fresh processes per case after one warm-up. The first Metal launch took 5.76 seconds to initialize and load the model, including shader compilation. Subsequent launches took about 0.30 seconds to load.
+
+| Backend | Steps | Speech inference RTF | Speech end-to-end RTF | Cloning inference RTF | Cloning end-to-end RTF |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 8 | 0.3083 | 0.4087 | 0.6642 | 0.7666 |
+| Metal | 8 | 0.1611 | 0.2505 | 0.2816 | 0.3736 |
+| CPU | 32 | 1.1899 | 1.2978 | 2.0652 | 2.1695 |
+| Metal | 32 | 0.5344 | 0.6270 | 0.8248 | 0.9192 |
+
+At 32 steps, Metal reduced end-to-end cloning time from 7.81 to 3.31 seconds. For two 4.16-second references, Metal matched 830/832 CPU encoder indices in English and 829/832 in Mandarin. Small numerical differences can change the generated voice. To reproduce the comparison, use the [benchmark command](#reproduce-the-benchmark) with the Q8_0/F16 model, `--threads 8 --steps 8 32`, and run once with `--backend cpu` and once with `--backend metal`.
 
 ### ggml upgrade
 
@@ -267,7 +293,7 @@ For quantized models, substitute the converted model path and use `--threads 8 -
 
 The [public C API](include/omnivoice.h) exposes the stages separately. See the [CLI implementation](examples/cli/cli.cpp) for error handling and ownership.
 
-- Create a context with `omnivoice_init_from_file`. Reuse it for successive requests to avoid reloading weights.
+- Create a CPU context with `omnivoice_init_from_file(path, 4)` or a Metal context with `omnivoice_init_from_file_with_backend(path, 4, OMNIVOICE_BACKEND_METAL)`. Check for a null result before use. `omnivoice_backend_name(ctx)` returns the selected ggml device name. Reuse the context to avoid reloading weights.
 - Optionally encode the reference with `omnivoice_encode_wav` or `omnivoice_encode_audio`. Reuse those in-memory values when the speaker stays the same.
 - Start with `omnivoice_default_params`, call `omnivoice_generate` and then `omnivoice_decode_audio`. The decoded buffer holds raw mono float samples. Use `omnivoice_save_wav` for PCM16 output.
 - Release samples with `omnivoice_free_audio`, both sets of codebook indices with `omnivoice_free_ref_tokens` and the context with `omnivoice_free`.
@@ -282,6 +308,8 @@ cmake -S . -B build -DBUILD_TESTING=ON \
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+On a Mac with GPU access, configure with both `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` and `-DOMNIVOICE_TEST_METAL=ON` to enable `metal-inference`. It compares reference indices, one-step predictions and decoded samples against the CPU, and exercises multiple guided steps using a reference.
 
 ### Updating ggml
 

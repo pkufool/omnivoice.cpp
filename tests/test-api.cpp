@@ -89,6 +89,8 @@ int main() {
 
     auto * ctx = omnivoice_init_from_file(model_path, 2);
     CHECK(ctx && omnivoice_get_sample_rate(ctx) == 24000);
+    CHECK(std::string(omnivoice_backend_name(ctx)) == "CPU");
+    CHECK(!omnivoice_backend_name(nullptr));
     CHECK(!omnivoice_has_decoder(ctx));
     CHECK(!omnivoice_has_encoder(ctx));
     float * samples = nullptr;
@@ -169,7 +171,7 @@ int main() {
     omnivoice_free(ctx);
 
     make_model(false, false, true);
-    ctx = omnivoice_init_from_file(model_path, 1);
+    ctx = omnivoice_init_from_file_with_backend(model_path, 1, OMNIVOICE_BACKEND_CPU);
     CHECK(ctx);
     params = omnivoice_default_params();
     params.num_step = 3;

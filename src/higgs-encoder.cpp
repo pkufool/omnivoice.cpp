@@ -1,7 +1,6 @@
 #include "higgs.h"
 #include "audio.h"
-#include "ggml-cpp.h"
-#include "ggml-cpu.h"
+#include "backend.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -145,10 +144,12 @@ struct encoder_graph {
     ggml_cgraph * graph;
     ggml_gallocr_ptr alloc;
 
-    encoder_graph() {
+    ggml_backend_t backend;
+
+    explicit encoder_graph(ggml_backend_t device) : backend(device) {
         auto bytes = ggml_tensor_overhead() * nodes + ggml_graph_overhead_custom(nodes, false);
         meta.reset(ggml_init({bytes, nullptr, true}));
-        alloc.reset(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
+        alloc.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
         if (!meta || !alloc) throw std::runtime_error("cannot initialize encoder graph");
         graph = ggml_new_graph_custom(meta.get(), nodes, false);
     }
@@ -158,11 +159,11 @@ struct encoder_graph {
         ggml_build_forward_expand(graph, tensor);
     }
 
-    void run(ggml_backend_t backend, ggml_tensor * input, const float * audio,
+    void run(ggml_tensor * input, const float * audio,
             ggml_tensor * features = nullptr, const float * values = nullptr) {
         ggml_set_input(input);
         if (features) ggml_set_input(features);
-        if (!ggml_gallocr_alloc_graph(alloc.get(), graph)) throw std::runtime_error("cannot allocate encoder buffers");
+        allocate_graph(backend, alloc.get(), graph);
         ggml_backend_tensor_set(input, audio, 0, ggml_nbytes(input));
         if (features) ggml_backend_tensor_set(features, values, 0, ggml_nbytes(features));
         auto status = ggml_backend_graph_compute(backend, graph);
@@ -182,18 +183,18 @@ void higgs_codec::encode(ggml_backend_t backend, const float * pcm, int frames, 
         int end = std::min(frames, start + chunk);
         int first = std::max(0, start - context);
         int count = std::min(frames, end + context) - first;
-        encoder_graph g;
+        encoder_graph g(backend);
         auto * ctx = g.meta.get();
         auto * input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, count * hop);
         auto * y = acoustic(ctx, input);
         g.output(y);
-        g.run(backend, input, pcm + first * hop);
+        g.run(input, pcm + first * hop);
         ggml_backend_tensor_get(y, features.data() + start * 256, (start - first) * y->nb[1],
                                 (end - start) * y->nb[1]);
     }
 
     auto speech = resample_mono(pcm, frames * hop, sample_rate, 16000);
-    encoder_graph g;
+    encoder_graph g(backend);
     auto * ctx = g.meta.get();
     ops op{ctx};
     auto * input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, speech.size());
@@ -214,7 +215,7 @@ void higgs_codec::encode(ggml_backend_t backend, const float * pcm, int frames, 
             residual = ggml_sub(ctx, residual, op.linear(vectors, quantizers[i].projection));
         }
     }
-    g.run(backend, input, speech.data(), dac, features.data());
+    g.run(input, speech.data(), dac, features.data());
     for (int i = 0; i < codebooks; ++i) {
         ggml_backend_tensor_get(ids[i], codes + i * frames, 0, frames * sizeof(int32_t));
     }

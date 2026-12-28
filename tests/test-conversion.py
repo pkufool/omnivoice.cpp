@@ -1,6 +1,7 @@
 """Offline converter and CLI smoke test. Needs NumPy and safetensors."""
 
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -229,6 +230,11 @@ def main(cli):
         def reject(options, message):
             result = subprocess.run([*args, *options], capture_output=True)
             assert result.returncode == 1 and message in result.stderr, result.stderr
+
+        # Explicit GPU requests must never silently fall back to CPU execution.
+        disabled = subprocess.run([*args, "--backend", "metal", "-o", wav], capture_output=True,
+                                  env={**os.environ, "GGML_METAL_DEVICES": "0"})
+        assert disabled.returncode == 1 and b"Metal unavailable" in disabled.stderr
 
         old_output = directory / "speech.bin"
         reject(["-o", old_output], b".wav")

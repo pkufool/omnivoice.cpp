@@ -29,7 +29,7 @@ struct omnivoice_params {
     float speed;                 // speed factor (default 1.0)
     float duration;              // fixed seconds at 25 frames/s, 0 = auto-estimate
     bool  denoise;               // prepend <|denoise|> token (default true)
-    int   n_threads;             // number of threads (default 4)
+    int   n_threads;             // CPU backend threads (default 4)
 };
 
 struct omnivoice_params omnivoice_default_params(void);
@@ -38,7 +38,18 @@ struct omnivoice_params omnivoice_default_params(void);
 // Context lifecycle
 // ---------------------------------------------------------------------------
 
+enum omnivoice_backend {
+    OMNIVOICE_BACKEND_CPU = 0,
+    OMNIVOICE_BACKEND_METAL = 1,
+};
+
+// The original entry point always uses the CPU. Explicit backend selection
+// returns NULL if the requested device is unavailable.
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads);
+struct omnivoice_context * omnivoice_init_from_file_with_backend(
+    const char * path_model, int n_threads, enum omnivoice_backend backend);
+// Borrowed ggml device name (e.g. "CPU" or "MTL0"), or NULL for a null context.
+const char * omnivoice_backend_name(const struct omnivoice_context * ctx);
 void omnivoice_free(struct omnivoice_context * ctx);
 
 // ---------------------------------------------------------------------------
@@ -148,7 +159,7 @@ int omnivoice_save_wav(const char * path, const float * samples, int n_samples);
 // Get the model's audio sampling rate (typically 24000).
 int omnivoice_get_sample_rate(struct omnivoice_context * ctx);
 
-// Print system info (ggml backends, etc.)
+// Runtime ggml version. Query the selected device with omnivoice_backend_name.
 const char * omnivoice_print_system_info(void);
 
 #ifdef __cplusplus

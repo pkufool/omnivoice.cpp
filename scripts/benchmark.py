@@ -37,6 +37,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", default="build/bin/omnivoice-cli")
     parser.add_argument("-m", "--model", required=True)
+    parser.add_argument("--backend", choices=("cpu", "metal"), default="cpu")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--steps", nargs="+", type=int, default=[32, 8])
     parser.add_argument("--runs", type=int, default=3)
@@ -52,12 +53,13 @@ def main():
     if bool(args.ref_text) != bool(args.ref_audio):
         parser.error("provide --ref-audio and --ref-text together")
 
-    base = [args.cli, "-m", args.model, "--threads", str(args.threads), "--language", args.language,
-            "-t", args.text, "--duration", str(args.duration)]
+    base = [args.cli, "-m", args.model, "--backend", args.backend, "--threads", str(args.threads),
+            "--language", args.language, "-t", args.text, "--duration", str(args.duration)]
     modes = {"tts": []}
     if args.ref_audio:
         modes["clone"] = ["--ref-audio", args.ref_audio, "--ref-text", args.ref_text]
-    print(f"threads={args.threads} runs={args.runs} warmup={args.warmup} model={args.model}", flush=True)
+    print(f"backend={args.backend} threads={args.threads} runs={args.runs} warmup={args.warmup} model={args.model}",
+          flush=True)
     with TemporaryDirectory() as temp:
         for steps in args.steps:
             for mode, extra in modes.items():

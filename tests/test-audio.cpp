@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #define CHECK(condition) do { \
@@ -103,7 +104,72 @@ static void test_encoder(const char * model) {
     std::remove(path);
 }
 
+static void test_metal(const char * model) {
+    auto * cpu = omnivoice_init_from_file(model, 4);
+    auto * gpu = omnivoice_init_from_file_with_backend(model, 4, OMNIVOICE_BACKEND_METAL);
+    CHECK(cpu && gpu && std::string(omnivoice_backend_name(gpu)) == "MTL0");
+
+    const char * path = "test-metal.wav";
+    write_stereo(path, 5 * 1920 + 47);
+    auto encode = [&](omnivoice_context * ctx) {
+        int32_t * ids = nullptr;
+        int c, t;
+        CHECK(omnivoice_encode_wav(ctx, path, &ids, &c, &t) == 0 && c == 8 && t == 5);
+        std::vector<int32_t> result(ids, ids + c * t);
+        omnivoice_free_ref_tokens(ids);
+        return result;
+    };
+    auto ref = encode(gpu);
+    auto expected = encode(cpu);
+    std::remove(path);
+    int matches = 0;
+    for (size_t i = 0; i < ref.size(); ++i) matches += ref[i] == expected[i];
+    CHECK(matches >= 36);
+
+    // Compare a single greedy pass before small backend differences can
+    // propagate through later steps. Also exercise guided graph reuse.
+    auto generate = [&](omnivoice_context * ctx, bool clone) {
+        auto p = omnivoice_default_params();
+        p.duration = 0.8f;
+        p.num_step = clone ? 3 : 1;
+        p.guidance_scale = clone ? 2.0f : 0.0f;
+        int32_t * ids = nullptr;
+        int c, t;
+        CHECK(omnivoice_generate(ctx, "Hello.", "en", clone ? "Hi." : nullptr,
+                clone ? ref.data() : nullptr, clone ? 8 : 0, clone ? 5 : 0,
+                nullptr, p, &ids, &c, &t) == 0 && c == 8 && t == 20);
+        std::vector<int32_t> result(ids, ids + c * t);
+        omnivoice_free_ref_tokens(ids);
+        return result;
+    };
+    auto actual = generate(gpu, false);
+    expected = generate(cpu, false);
+    matches = 0;
+    for (size_t i = 0; i < actual.size(); ++i) matches += actual[i] == expected[i];
+    CHECK(matches >= 120);
+
+    // Give both decoders identical generated indices to isolate PCM error.
+    auto ids = generate(gpu, true);
+    float * a = nullptr;
+    float * b = nullptr;
+    int na, nb;
+    CHECK(omnivoice_decode_audio(cpu, ids.data(), 8, 20, &a, &na) == 0);
+    CHECK(omnivoice_decode_audio(gpu, ids.data(), 8, 20, &b, &nb) == 0);
+    CHECK(na == 20 * 960 && nb == na);
+    double energy = 0, error = 0;
+    for (int i = 0; i < na; ++i) {
+        energy += a[i] * a[i];
+        error += (a[i] - b[i]) * (a[i] - b[i]);
+    }
+    CHECK(energy > 0 && error < 0.01 * energy);
+    omnivoice_free_audio(a);
+    omnivoice_free_audio(b);
+    omnivoice_free(gpu);
+    omnivoice_free(cpu);
+}
+
 int main(int argc, char ** argv) {
-    if (argc > 1) test_encoder(argv[1]);
+    if (argc == 3 && std::string(argv[2]) == "--metal") test_metal(argv[1]);
+    else if (argc > 1) test_encoder(argv[1]);
     else test_audio();
 }

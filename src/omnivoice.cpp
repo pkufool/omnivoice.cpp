@@ -5,6 +5,7 @@
 
 #include "omnivoice.h"
 #include "audio.h"
+#include "backend.h"
 #include "higgs.h"
 #include "tokenizer.h"
 #include "ggml-cpp.h"
@@ -169,7 +170,7 @@ struct tensor_record {
     std::streamoff offset;
 };
 
-// Only admit formats supported by both the converter and the CPU graph.
+// Only admit formats supported by the converter.
 // Validate before asking ggml for layout information (invalid IDs assert).
 static bool supported_weight_type(int32_t type) {
     switch (type) {
@@ -244,7 +245,23 @@ static std::map<std::string, tensor_record> index_tensors(std::istream & input) 
     return tensors;
 }
 
-static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
+// A floating-point checkpoint can mix storage precisions. Convert in blocks
+// so a large embedding never needs two full temporary host copies.
+template<typename From, typename To, typename Convert>
+static void read_converted(std::istream & input, ggml_tensor * tensor, Convert convert) {
+    const size_t total = ggml_nelements(tensor);
+    const size_t chunk = std::min<size_t>(total, 1024 * 1024);
+    std::vector<From> src(chunk);
+    std::vector<To> dst(chunk);
+    for (size_t start = 0; start < total; start += chunk) {
+        const size_t n = std::min(chunk, total - start);
+        input.read(reinterpret_cast<char *>(src.data()), n * sizeof(From));
+        convert(src.data(), dst.data(), n);
+        ggml_backend_tensor_set(tensor, dst.data(), start * sizeof(To), n * sizeof(To));
+    }
+}
+
+static void omnivoice_model_load(const char * path, omnivoice_context & ctx, omnivoice_backend backend) {
     auto & model = ctx.model;
     auto & hp = model.hparams;
     std::ifstream input(path, std::ios::binary);
@@ -292,10 +309,16 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
     const size_t count = records.size();
     model.ctx_w = ggml_init({ggml_tensor_overhead() * count, nullptr, true});
     if (!model.ctx_w) throw std::runtime_error("failed to initialize weight context");
-    ctx.backend = ggml_backend_cpu_init();
-    if (!ctx.backend) throw std::runtime_error("failed to initialize CPU backend");
+    if (backend == OMNIVOICE_BACKEND_METAL) {
+        ctx.backend = ggml_backend_init_by_name("MTL0", nullptr);
+        if (!ctx.backend) throw std::runtime_error(
+            "Metal unavailable. Use a Metal-capable Mac with -DGGML_METAL=ON or select the CPU backend.");
+    } else {
+        ctx.backend = ggml_backend_cpu_init();
+        if (!ctx.backend) throw std::runtime_error("failed to initialize CPU backend");
+    }
     // Higgs matrices can be quantized independently of the transformer.
-    auto packed_type = cpu_repack_type(ctx.backend);
+    auto packed_type = backend == OMNIVOICE_BACKEND_CPU ? cpu_repack_type(ctx.backend) : nullptr;
     ggml_backend_buffer_ptr probe(packed_type ? ggml_backend_buft_alloc_buffer(packed_type, 0) : nullptr);
 
     std::vector<std::pair<ggml_tensor *, tensor_record>> weights;
@@ -387,24 +410,28 @@ static void omnivoice_model_load(const char * path, omnivoice_context & ctx) {
         if (!model.buf_packed) throw std::runtime_error("failed to allocate packed weight buffer");
     }
 
-    // Only the optional packed buffer needs a temporary copy for tensor_set.
+    // Stream device weights in bounded chunks. CPU repacking needs a whole
+    // matrix at once, while ordinary CPU buffers can be read directly.
     std::vector<char> scratch;
     for (const auto & [tensor, record] : weights) {
         input.seekg(record.offset);
-        if (model.buf_packed && tensor->buffer == model.buf_packed) {
-            scratch.resize(ggml_nbytes(tensor));
-            input.read(scratch.data(), scratch.size());
-            ggml_backend_tensor_set(tensor, scratch.data(), 0, scratch.size());
-        } else if (record.type == tensor->type) {
-            input.read(static_cast<char *>(tensor->data), ggml_nbytes(tensor));
+        const size_t bytes = ggml_nbytes(tensor);
+        if (record.type == tensor->type) {
+            if (ggml_backend_buffer_is_host(tensor->buffer) && tensor->buffer != model.buf_packed) {
+                input.read(static_cast<char *>(tensor->data), bytes);
+                continue;
+            }
+            const size_t chunk = tensor->buffer == model.buf_packed ? bytes : std::min<size_t>(bytes, 8 * 1024 * 1024);
+            if (scratch.size() < chunk) scratch.resize(chunk);
+            for (size_t offset = 0; offset < bytes; offset += chunk) {
+                const size_t count = std::min(chunk, bytes - offset);
+                input.read(scratch.data(), count);
+                ggml_backend_tensor_set(tensor, scratch.data(), offset, count);
+            }
         } else if (record.type == GGML_TYPE_F32) {
-            std::vector<float> data(ggml_nelements(tensor));
-            input.read(reinterpret_cast<char *>(data.data()), data.size() * sizeof(float));
-            ggml_fp32_to_fp16_row(data.data(), static_cast<ggml_fp16_t *>(tensor->data), data.size());
+            read_converted<float, ggml_fp16_t>(input, tensor, ggml_fp32_to_fp16_row);
         } else {
-            std::vector<ggml_fp16_t> data(ggml_nelements(tensor));
-            input.read(reinterpret_cast<char *>(data.data()), data.size() * sizeof(ggml_fp16_t));
-            ggml_fp16_to_fp32_row(data.data(), static_cast<float *>(tensor->data), data.size());
+            read_converted<ggml_fp16_t, float>(input, tensor, ggml_fp16_to_fp32_row);
         }
     }
 }
@@ -467,7 +494,8 @@ struct decode_graph {
     ggml_tensor * conditional;
     ggml_tensor * unconditional = nullptr;
 
-    decode_graph(const omnivoice_model & model, int n_text, int n_ref, int n_target, bool guidance) {
+    decode_graph(ggml_backend_t backend, const omnivoice_model & model,
+            int n_text, int n_ref, int n_target, bool guidance) {
         const auto & hp = model.hparams;
         const int n_audio = n_ref + n_target;
         const int seq_len = n_text + n_audio;
@@ -502,10 +530,8 @@ struct decode_graph {
             ggml_build_forward_expand(graph, unconditional);
         }
 
-        allocator.reset(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
-        if (!allocator || !ggml_gallocr_alloc_graph(allocator.get(), graph)) {
-            throw std::runtime_error("cannot allocate graph buffers");
-        }
+        allocator.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+        allocate_graph(backend, allocator.get(), graph);
     }
 };
 
@@ -559,8 +585,17 @@ static std::vector<int32_t> decode_iterative(omnivoice_context & ctx,
     const int V = hp.audio_vocab_size;
     const int n_audio = n_ref + n_target;
     const int total = C * n_target;
-    decode_graph graph(ctx.model, (int)text.size(), n_ref, n_target, params.guidance_scale != 0);
-    ggml_backend_cpu_set_n_threads(ctx.backend, params.n_threads);
+    decode_graph graph(ctx.backend, ctx.model, (int)text.size(), n_ref, n_target, params.guidance_scale != 0);
+    if (ggml_backend_is_cpu(ctx.backend)) ggml_backend_cpu_set_n_threads(ctx.backend, params.n_threads);
+
+    std::vector<float> cond_buffer, uncond_buffer;
+    auto read_logits = [](ggml_tensor * tensor, std::vector<float> & buffer) -> const float * {
+        if (!tensor) return nullptr;
+        if (ggml_backend_buffer_is_host(tensor->buffer)) return static_cast<const float *>(tensor->data);
+        buffer.resize(ggml_nelements(tensor));
+        ggml_backend_tensor_get(tensor, buffer.data(), 0, ggml_nbytes(tensor));
+        return buffer.data();
+    };
 
     std::vector<int32_t> tokens(total, hp.audio_mask_id);
     std::vector<int32_t> predicted(total);
@@ -591,15 +626,16 @@ static std::vector<int32_t> decode_iterative(omnivoice_context & ctx,
         ggml_backend_tensor_set(graph.positions, positions.data(), 0, ggml_nbytes(graph.positions));
         auto status = ggml_backend_graph_compute(ctx.backend, graph.graph);
         if (status != GGML_STATUS_SUCCESS) throw std::runtime_error(ggml_status_to_string(status));
+        const auto * conditional = read_logits(graph.conditional, cond_buffer);
+        const auto * unconditional = read_logits(graph.unconditional, uncond_buffer);
 
         for (int i : masked) {
             const int c = i / n_target;
             const int t = i % n_target;
             // ggml output is contiguous [V, C, T] with V varying fastest.
             size_t offset = (size_t(t) * C + c) * V;
-            const auto * cond = static_cast<const float *>(graph.conditional->data) + offset;
-            const auto * uncond = graph.unconditional
-                    ? static_cast<const float *>(graph.unconditional->data) + offset : nullptr;
+            const auto * cond = conditional + offset;
+            const auto * uncond = unconditional ? unconditional + offset : nullptr;
             for (int v = 0; v < V; ++v) {
                 // Log-softmax offsets cancel in the final normalization.
                 logits[v] = cond[v] + (uncond ? params.guidance_scale * (cond[v] - uncond[v]) : 0);
@@ -649,11 +685,17 @@ static constexpr int max_sequence = 40960; // Qwen3 max_position_embeddings
 static constexpr int frames_per_second = higgs_codec::sample_rate / higgs_codec::hop;
 
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads) {
+    return omnivoice_init_from_file_with_backend(path_model, n_threads, OMNIVOICE_BACKEND_CPU);
+}
+
+struct omnivoice_context * omnivoice_init_from_file_with_backend(
+        const char * path_model, int n_threads, omnivoice_backend backend) {
     if (!path_model || n_threads < 1 || n_threads > GGML_MAX_N_THREADS) return nullptr;
+    if (backend != OMNIVOICE_BACKEND_CPU && backend != OMNIVOICE_BACKEND_METAL) return nullptr;
     try {
         auto ctx = std::make_unique<omnivoice_context>();
-        omnivoice_model_load(path_model, *ctx);
-        ggml_backend_cpu_set_n_threads(ctx->backend, n_threads);
+        omnivoice_model_load(path_model, *ctx, backend);
+        if (ggml_backend_is_cpu(ctx->backend)) ggml_backend_cpu_set_n_threads(ctx->backend, n_threads);
         return ctx.release();
     } catch (const std::exception & e) {
         fprintf(stderr, "omnivoice: cannot load '%s': %s\n", path_model, e.what());
@@ -883,6 +925,11 @@ int omnivoice_get_sample_rate(struct omnivoice_context *) {
     return higgs_codec::sample_rate;
 }
 
+const char * omnivoice_backend_name(const struct omnivoice_context * ctx) {
+    return ctx ? ggml_backend_name(ctx->backend) : nullptr;
+}
+
 const char * omnivoice_print_system_info(void) {
-    return "ggml backend: CPU";
+    static const std::string info = std::string("ggml ") + ggml_version();
+    return info.c_str();
 }

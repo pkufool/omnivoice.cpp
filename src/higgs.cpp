@@ -1,7 +1,5 @@
 #include "higgs.h"
-
-#include "ggml-cpp.h"
-#include "ggml-cpu.h"
+#include "backend.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -129,7 +127,7 @@ void higgs_codec::decode(ggml_backend_t backend, const int32_t * codes, int fram
     constexpr int context = 12;
     constexpr size_t nodes = 1024;
     const size_t bytes = ggml_tensor_overhead() * nodes + ggml_graph_overhead_custom(nodes, false);
-    ggml_gallocr_ptr allocator(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
+    ggml_gallocr_ptr allocator(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!allocator) throw std::runtime_error("cannot initialize Higgs allocator");
     for (int start = 0; start < frames; start += chunk) {
         int end = std::min(frames, start + chunk);
@@ -144,9 +142,7 @@ void higgs_codec::decode(ggml_backend_t backend, const int32_t * codes, int fram
         auto * audio = forward(ctx, ids);
         ggml_set_output(audio);
         ggml_build_forward_expand(graph, audio);
-        if (!ggml_gallocr_alloc_graph(allocator.get(), graph)) {
-            throw std::runtime_error("cannot allocate Higgs buffers");
-        }
+        allocate_graph(backend, allocator.get(), graph);
         for (int i = 0; i < codebooks; ++i) {
             ggml_backend_tensor_set(ids, codes + i * frames + first, i * ids->nb[1], count * sizeof(int32_t));
         }
