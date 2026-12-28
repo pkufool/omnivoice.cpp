@@ -47,7 +47,7 @@ enum omnivoice_backend {
     OMNIVOICE_BACKEND_VULKAN = 5,
 };
 
-// The default (AUTO) selects Metal on macOS when available and CPU otherwise.
+// AUTO tries Metal on macOS, then CUDA, then Vulkan, falling back to CPU.
 // GPU requires a compatible Metal, CUDA or Vulkan device. Explicit backend
 // requests return NULL if the requested backend is unavailable.
 struct omnivoice_context * omnivoice_init_from_file(const char * path_model, int n_threads);

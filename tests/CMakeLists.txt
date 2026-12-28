@@ -50,6 +50,12 @@ foreach(backend IN ITEMS METAL CUDA VULKAN)
         endif()
         add_test(NAME ${name}-inference COMMAND omnivoice-test-audio "${OMNIVOICE_TEST_MODEL}" --${name})
         set_tests_properties(${name}-inference PROPERTIES RESOURCE_LOCK gpu)
+        # Exercise AUTO with lower-priority backends still visible.
+        if (backend STREQUAL "CUDA")
+            set_tests_properties(cuda-inference PROPERTIES ENVIRONMENT "GGML_METAL_DEVICES=0")
+        elseif (backend STREQUAL "VULKAN")
+            set_tests_properties(vulkan-inference PROPERTIES ENVIRONMENT "GGML_METAL_DEVICES=0;CUDA_VISIBLE_DEVICES=-1")
+        endif()
     endif()
 endforeach()
 

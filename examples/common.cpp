@@ -31,7 +31,7 @@ void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "       --class-temp F       class temperature (default: 0.0)\n");
     fprintf(stderr, "       --no-denoise         disable denoise token\n");
     fprintf(stderr, "       --backend NAME       auto (default), cpu, gpu, metal, cuda or vulkan\n");
-    fprintf(stderr, "                            auto uses Metal when available on macOS, otherwise CPU\n");
+    fprintf(stderr, "                            auto tries Metal (macOS), CUDA (NVIDIA), Vulkan, then CPU\n");
     fprintf(stderr, "                            gpu requires a compatible Metal, CUDA or Vulkan device\n");
     fprintf(stderr, "       --threads INT        CPU threads (default: 4)\n");
     fprintf(stderr, "\n");

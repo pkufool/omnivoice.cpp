@@ -51,13 +51,13 @@ CUDA 和 Vulkan 默认关闭，需要在编译时启用相应的 ggml 后端。C
 ```sh
 cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
 cmake --build build-gpu --target omnivoice-cli -j
-./build-gpu/bin/omnivoice-cli -m models/omnivoice.bin --backend gpu \
+./build-gpu/bin/omnivoice-cli -m models/omnivoice.bin \
     --language zh -t "推开窗户，我听见了远处的鸟鸣。" -o speech.wav
 ```
 
-`--backend gpu` 按 Metal、CUDA、Vulkan 的顺序查找，选择第一个支持模型注意力算子且初始化成功的可见设备。也可用 `--backend cuda`、`--backend vulkan` 或 `--backend metal` 指定后端。这四种选项在找不到符合要求的 GPU 时都会报错退出。命令行会显示实际使用的设备名，例如 `CUDA0` 或 `Vulkan0`。单个设备需要有足够的可用内存来容纳模型权重和推理计算图。
+默认使用 `--backend auto`，依次尝试 **Metal（macOS）、CUDA（NVIDIA 显卡）和 Vulkan**，选择第一个支持模型注意力算子且初始化成功的可见设备。如果没有可用的 GPU，就回退到 CPU。命令行会显示实际使用的设备名，例如 `Metal MTL0`、`CUDA0`、`Vulkan0` 或 `CPU`。单个设备需要有足够的可用内存来容纳模型权重和推理计算图。
 
-运行[性能测试脚本](#复现性能测试)时，使用 `--cli build-gpu/bin/omnivoice-cli --backend gpu`。在 macOS 以外的平台，省略 `--backend` 仍会使用 CPU。
+用 `--backend gpu` 强制使用 GPU，或用 `--backend cuda`、`--backend vulkan`、`--backend metal` 指定后端。这四种选项在找不到符合要求的 GPU 时都会报错退出。如果只想测试 GPU 性能，请向[性能测试脚本](#复现性能测试)传入 `--cli build-gpu/bin/omnivoice-cli --backend gpu`。
 
 ## 转换模型
 
@@ -131,7 +131,7 @@ build/venv/bin/python models/convert-omnivoice-to-ggml.py \
 
 ### Apple GPU（Metal）
 
-默认使用 `--backend auto`。在 macOS 上，如果 GPU 支持模型所需的注意力算子且 Metal 初始化成功，程序会自动使用 Metal，否则回退到 CPU。命令行会显示实际使用的设备（`Metal MTL0` 或 `CPU`）。其他平台默认使用 CPU。
+在 macOS 上，`--backend auto` 优先尝试 Metal。如果 Metal 不可用，程序会依次尝试 [CUDA 和 Vulkan](#cuda-和-vulkan)，最后回退到 CPU。
 
 使用 Metal 时，Transformer、Higgs 参考音频编码器和波形解码器在 GPU 上运行。分词、采样、音频重采样及 WAV 读写仍由 CPU 完成。两种后端可共用同一个模型文件。
 
@@ -203,7 +203,7 @@ ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能�
 | `--instruct TEXT` | 无 | 用于音色设计的文字描述。 |
 | `--duration F` | `0` | 正数指定时长，单位为秒，按 40 毫秒一帧生成。零表示自动估算。 |
 | `--speed F` | `1.0` | 自动估算时使用的语速倍率，必须大于零。大于 1 时语音更短。指定时长后此项不生效。 |
-| `--backend NAME` | `auto` | 在 macOS 上优先使用 Metal，不可用时回退到 CPU。用 `gpu` 要求使用 GPU，或指定 `cpu`、`metal`、`cuda`、`vulkan`。 |
+| `--backend NAME` | `auto` | 依次尝试 Metal（macOS）、CUDA（NVIDIA）、Vulkan 和 CPU。用 `gpu` 强制使用 GPU，或指定 `cpu`、`metal`、`cuda`、`vulkan`。 |
 | `--threads INT` | `4` | CPU 后端的推理线程数，不影响 GPU 内核。 |
 | `--num-step INT` | `32` | 迭代解码步数。减少步数可以缩短推理时间，也可能影响清晰度和音色相似度。 |
 | `--guidance-scale F` | `2.0` | 无分类器引导强度。设为零时跳过无条件分支。 |

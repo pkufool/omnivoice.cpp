@@ -105,9 +105,13 @@ static void test_encoder(const char * model) {
 }
 
 static void test_gpu(const char * model, omnivoice_backend backend, const char * device_prefix) {
+    // CTest hides only higher-priority devices for each backend's test.
+    auto * selected = omnivoice_init_from_file(model, 4);
+    CHECK(selected && std::string(omnivoice_backend_name(selected)).find(device_prefix) == 0);
+    omnivoice_free(selected);
+
     auto * cpu = omnivoice_init_from_file_with_backend(model, 4, OMNIVOICE_BACKEND_CPU);
-    auto * gpu = backend == OMNIVOICE_BACKEND_AUTO ? omnivoice_init_from_file(model, 4) :
-                omnivoice_init_from_file_with_backend(model, 4, backend);
+    auto * gpu = omnivoice_init_from_file_with_backend(model, 4, backend);
     CHECK(cpu && std::string(omnivoice_backend_name(cpu)) == "CPU");
     CHECK(gpu && std::string(omnivoice_backend_name(gpu)).find(device_prefix) == 0);
 
@@ -175,7 +179,7 @@ static void test_gpu(const char * model, omnivoice_backend backend, const char *
 int main(int argc, char ** argv) {
     if (argc == 3) {
         const std::string arg = argv[2];
-        if (arg == "--metal") test_gpu(argv[1], OMNIVOICE_BACKEND_AUTO, "MTL");
+        if (arg == "--metal") test_gpu(argv[1], OMNIVOICE_BACKEND_METAL, "MTL");
         else if (arg == "--cuda") test_gpu(argv[1], OMNIVOICE_BACKEND_CUDA, "CUDA");
         else if (arg == "--vulkan") test_gpu(argv[1], OMNIVOICE_BACKEND_VULKAN, "Vulkan");
         else return 1;

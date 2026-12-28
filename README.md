@@ -51,13 +51,13 @@ For example, build with CUDA and run an existing converted model. For Vulkan, re
 ```sh
 cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
 cmake --build build-gpu --target omnivoice-cli -j
-./build-gpu/bin/omnivoice-cli -m models/omnivoice.bin --backend gpu \
+./build-gpu/bin/omnivoice-cli -m models/omnivoice.bin \
     --language en -t "I could hear the birds singing outside my window." -o speech.wav
 ```
 
-`--backend gpu` tries Metal, CUDA and Vulkan in that order. It selects the first visible device that supports the model's attention operation and initializes successfully. Use `--backend cuda`, `--backend vulkan` or `--backend metal` to require a specific backend. All four options fail if no matching GPU is available. The CLI reports the selected device, such as `CUDA0` or `Vulkan0`. The weights and each inference graph must fit on that device.
+The default `--backend auto` tries **Metal on macOS, CUDA on NVIDIA GPUs, then Vulkan**. It selects the first visible device that supports the model's attention operation and initializes successfully. If none qualifies, it uses the CPU. The CLI reports the selected device, such as `Metal MTL0`, `CUDA0`, `Vulkan0` or `CPU`. The weights and each inference graph must fit on that device.
 
-Use `--cli build-gpu/bin/omnivoice-cli --backend gpu` with the [benchmark script](#reproduce-the-benchmark). On systems other than macOS, omitting `--backend` still selects CPU.
+Use `--backend gpu` to require a GPU or `--backend cuda`, `--backend vulkan` or `--backend metal` to require a specific backend. All four options fail if no matching GPU is available. For GPU-only measurements, pass `--cli build-gpu/bin/omnivoice-cli --backend gpu` to the [benchmark script](#reproduce-the-benchmark).
 
 ## Convert the model
 
@@ -131,7 +131,7 @@ The converter reduces the precision of the decoder convolutions, HuBERT, the sem
 
 ### Apple GPU (Metal)
 
-The default `--backend auto` selects Metal on macOS when the GPU supports the model's attention operation and initializes successfully. Otherwise it uses the CPU. The CLI prints the selected device (`Metal MTL0` or `CPU`). Other platforms default to CPU.
+On macOS, `--backend auto` tries Metal first. If Metal is unavailable, it checks [CUDA and Vulkan](#cuda-and-vulkan) before falling back to CPU.
 
 Metal runs the transformer, Higgs reference encoder and waveform decoder. Tokenization, sampling, audio resampling and WAV I/O stay on the CPU. Both backends read the same model files.
 
@@ -203,7 +203,7 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
 | `--instruct TEXT` | None | Voice attributes for voice design. |
 | `--duration F` | `0` | Positive values set the output length in seconds, in 40 ms frames. Zero enables estimation. |
 | `--speed F` | `1.0` | Positive multiplier for estimated speaking rate. Above 1 produces shorter audio. A fixed duration takes precedence. |
-| `--backend NAME` | `auto` | Prefer Metal on macOS when available, otherwise CPU. Use `gpu` to require a GPU or select `cpu`, `metal`, `cuda` or `vulkan`. |
+| `--backend NAME` | `auto` | Try Metal (macOS), CUDA (NVIDIA), Vulkan, then CPU. Use `gpu` to require a GPU or select `cpu`, `metal`, `cuda` or `vulkan`. |
 | `--threads INT` | `4` | CPU backend threads. Does not tune GPU kernels. |
 | `--num-step INT` | `32` | Masked decoding steps. Fewer steps reduce work and can change intelligibility or speaker similarity. |
 | `--guidance-scale F` | `2.0` | Classifier-free guidance strength. Zero skips the unconditional pass. |

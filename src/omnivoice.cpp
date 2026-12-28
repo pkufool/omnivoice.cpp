@@ -199,6 +199,7 @@ static bool supports_attention(ggml_backend_dev_t device, int head_dim) {
     if (!ctx) return false;
     auto * x = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, head_dim, 1);
     auto * attn = ggml_flash_attn_ext(ctx.get(), x, x, x, nullptr, 1.0f, 0, 0);
+    ggml_prec_set_acc(attn, GGML_PREC_F32);
     return ggml_backend_dev_supports_op(device, attn);
 }
 
@@ -207,19 +208,20 @@ static ggml_backend_t try_gpu(const char * registry, int head_dim) {
     if (!reg) return nullptr;
     for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
         auto * device = ggml_backend_reg_dev_get(reg, i);
-        if (!supports_attention(device, head_dim)) continue;
-        if (auto * backend = ggml_backend_dev_init(device, nullptr)) return backend;
+        try {
+            if (!supports_attention(device, head_dim)) continue;
+            if (auto * backend = ggml_backend_dev_init(device, nullptr)) return backend;
+        } catch (const std::runtime_error & e) {
+            // Vulkan can throw while checking a device's kernel capabilities.
+            fprintf(stderr, "omnivoice: skipping %s: %s\n", ggml_backend_dev_name(device), e.what());
+        }
     }
     return nullptr;
 }
 
 static ggml_backend_t init_backend(omnivoice_backend requested, int head_dim) {
-    // Only AUTO may fall back to CPU. A GPU benchmark must actually use a GPU.
-    if (requested == OMNIVOICE_BACKEND_AUTO) {
-#if defined(__APPLE__) && TARGET_OS_OSX
-        if (auto * metal = try_gpu("MTL", head_dim)) return metal;
-#endif
-    } else if (requested != OMNIVOICE_BACKEND_CPU) {
+    if (requested != OMNIVOICE_BACKEND_CPU) {
+        // Try CUDA before Vulkan when both expose the same NVIDIA hardware.
         static constexpr struct {
             omnivoice_backend type;
             const char * registry;
@@ -230,15 +232,21 @@ static ggml_backend_t init_backend(omnivoice_backend requested, int head_dim) {
             {OMNIVOICE_BACKEND_CUDA,   "CUDA",   "CUDA",   "GGML_CUDA"},
             {OMNIVOICE_BACKEND_VULKAN, "Vulkan", "Vulkan", "GGML_VULKAN"},
         };
+        const bool any_gpu = requested == OMNIVOICE_BACKEND_AUTO || requested == OMNIVOICE_BACKEND_GPU;
         for (const auto & driver : drivers) {
-            if (requested != OMNIVOICE_BACKEND_GPU && requested != driver.type) continue;
+            if (!any_gpu && requested != driver.type) continue;
+#if !defined(__APPLE__) || !TARGET_OS_OSX
+            if (requested == OMNIVOICE_BACKEND_AUTO && driver.type == OMNIVOICE_BACKEND_METAL) continue;
+#endif
             if (auto * gpu = try_gpu(driver.registry, head_dim)) return gpu;
             if (requested == driver.type) {
                 throw std::runtime_error(std::string(driver.name) + " unavailable for this model. Rebuild with -D" +
                     driver.option + "=ON and check device access, or select the CPU backend.");
             }
         }
-        throw std::runtime_error("GPU unavailable for this model. Enable a compatible Metal, CUDA or Vulkan device.");
+        if (requested == OMNIVOICE_BACKEND_GPU) {
+            throw std::runtime_error("GPU unavailable for this model. Enable a compatible Metal, CUDA or Vulkan device.");
+        }
     }
     auto * cpu = ggml_backend_cpu_init();
     if (!cpu) throw std::runtime_error("failed to initialize CPU backend");
