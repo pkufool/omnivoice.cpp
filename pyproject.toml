@@ -1,0 +1,23 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "omnivoice-cpp"
+version = "0.1.0"
+description = "Local speech synthesis and voice cloning with OmniVoice and ggml"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.23"]
+
+[tool.scikit-build]
+cmake.version = ">=3.18"
+build.targets = ["omnivoice_cpp"]
+install.components = ["python"]
+wheel.packages = []
+
+[tool.scikit-build.cmake.define]
+OMNIVOICE_BUILD_PYTHON = "ON"
+OMNIVOICE_BUILD_EXAMPLES = "OFF"
+BUILD_TESTING = "OFF"
+BUILD_SHARED_LIBS = "OFF"

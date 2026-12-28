@@ -4,9 +4,9 @@
 
 用 C++17 在本地运行 [OmniVoice](https://github.com/k2-fsa/OmniVoice)。输入 UTF-8 文本，即可生成 **24 kHz、单声道、16 位 PCM 格式的 WAV 文件**。同一个命令行程序支持自动选择音色、用文字描述音色，以及通过参考录音克隆音色。
 
-推理使用 [ggml](https://github.com/ggml-org/ggml) 和 ICU，支持 CPU 以及 [Metal](#apple-gpumetal)、[CUDA 和 Vulkan](#cuda-和-vulkan) GPU 后端。模型转换完成后可以离线使用，合成语音时无需 Python 或 PyTorch。只有模型转换和部分开发工具需要 Python。
+推理使用 [ggml](https://github.com/ggml-org/ggml) 和 ICU，支持 CPU 以及 [Metal](#apple-gpumetal)、[CUDA 和 Vulkan](#cuda-和-vulkan) GPU 后端。模型转换完成后，命令行程序可以离线合成语音，无需 Python 或 PyTorch。可选的 [Python 接口](#python) 使用同一套原生推理引擎。
 
-[编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
+[编译](#编译) · [转换模型](#转换模型) · [合成语音](#合成语音) · [Python](#python) · [命令行参数](#命令行参数) · [性能测试](#性能测试) · [运行测试](#运行测试) · [常见问题](#常见问题)
 
 ## 编译
 
@@ -190,6 +190,50 @@ ggml 在 macOS 上默认启用 Metal。首次运行时，编译着色器可能�
     -o designed.wav
 ```
 
+## Python
+
+请先拉取 ggml 子模块，安装[编译依赖](#编译)，并准备 Python 3.9 或更高版本及对应的开发头文件。激活虚拟环境后，在仓库根目录执行以下命令。
+
+```sh
+python -m pip install .
+```
+
+安装时会编译 [pybind11 扩展](python/bindings.cpp) 并安装 NumPy。生成的 wheel 包含原生推理引擎和 ggml，运行时使用系统 ICU 库，与命令行程序共用[转换后的模型](#转换模型)。macOS 默认启用 Metal。若要使用 CUDA 或 Vulkan，请在 pip 命令后添加 `-Ccmake.define.GGML_CUDA=ON` 或 `-Ccmake.define.GGML_VULKAN=ON`。Python 扩展使用独立的 CMake 构建配置。
+
+```python
+from omnivoice_cpp import OmniVoice, save_wav
+
+with OmniVoice("models/omnivoice.bin", backend="auto", n_threads=4) as model:
+    print(model.backend, model.sample_rate)
+    audio = model.generate("大家早上好。", language="zh", num_step=8)
+
+save_wav("hello.wav", audio)
+```
+
+`generate()` 返回一维的 NumPy `float32` 数组，内容为 24 kHz 单声道原始波形。关闭模型后仍可使用该数组。`save_wav()` 使用与命令行程序相同的峰值归一化和 PCM16 写入逻辑。批量生成时可复用同一个模型。推理期间会释放 Python 的 GIL，同一模型上的调用会串行执行。使用 `with` 或调用 `close()` 即可释放模型权重。
+
+单次克隆时，可直接向 `generate()` 传入 `ref_audio="reference.wav"` 和 `ref_text="..."`。多次复用同一音色时，可用含 Higgs 编码器的模型预先编码参考音频。除了 WAV 文件路径，接口也接受 `(单声道浮点采样数组, 采样率)`。
+
+```python
+from omnivoice_cpp import OmniVoice, save_wav
+
+with OmniVoice("models/omnivoice.bin") as model:
+    prompt = model.create_voice_clone_prompt(
+        "reference-zh.wav", "清晨的阳光穿过树叶，照在窗前的书桌上。"
+    )
+    for i, text in enumerate(["好久不见。", "这次旅行怎么样？"]):
+        audio = model.generate(text, language="zh", voice_clone_prompt=prompt)
+        save_wav(f"line-{i}.wav", audio)
+```
+
+[语音合成和音色设计示例](examples/python/synthesize.py) 会写入 `speech.wav` 和 `designed.wav`。[音色克隆示例](examples/python/clone_voice.py) 使用第一个文件作为合成的参考录音。两个脚本默认使用 8 步，便于快速试用。API 默认使用 32 步，完整参数见 [Python 类型声明](python/omnivoice_cpp.pyi)。
+
+```sh
+python examples/python/synthesize.py models/omnivoice.bin
+python examples/python/clone_voice.py models/omnivoice.bin speech.wav \
+    "The morning sun was just beginning to shine through the trees."
+```
+
 ## 命令行参数
 
 | 参数 | 默认值 | 说明 |
@@ -343,6 +387,8 @@ cmake -S . -B build -DBUILD_TESTING=ON \
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+测试 Python 扩展时，请在指定的 Python 环境中安装 `pybind11`、`numpy` 和 `safetensors`，并在配置命令中添加 `-DOMNIVOICE_BUILD_PYTHON=ON`（需要 CMake 3.18 或更高版本）。`python-synthesis` 使用本地生成的小模型。将 `OMNIVOICE_TEST_MODEL` 指向完整模型还可以启用 `python-cloning`。
 
 运行 GPU 集成测试时，请启用相应的 ggml 后端，并在配置时传入 `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"`，再按需添加 `-DOMNIVOICE_TEST_METAL=ON`、`-DOMNIVOICE_TEST_CUDA=ON` 或 `-DOMNIVOICE_TEST_VULKAN=ON`。每项测试都会对比 CPU 和相应 GPU 后端的参考音频索引、单步预测和解码波形，并验证带参考音频的多步引导生成。`gpu-cli` 测试还会使用 `--backend gpu` 执行端到端语音合成。
 

@@ -2,6 +2,10 @@ add_executable(omnivoice-test test-api.cpp)
 target_link_libraries(omnivoice-test PRIVATE omnivoice)
 add_test(NAME omnivoice-api COMMAND omnivoice-test)
 
+if (TARGET omnivoice-cli OR TARGET omnivoice_cpp)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+endif()
+
 if (TARGET omnivoice-cli)
     add_test(NAME cli-help COMMAND omnivoice-cli --help)
     add_test(NAME cli-missing-value COMMAND omnivoice-cli --text)
@@ -10,7 +14,6 @@ if (TARGET omnivoice-cli)
     set_tests_properties(cli-missing-value PROPERTIES PASS_REGULAR_EXPRESSION "missing value.*--text")
     set_tests_properties(cli-invalid-number PROPERTIES PASS_REGULAR_EXPRESSION "invalid value for --num-step")
     set_tests_properties(cli-invalid-backend PROPERTIES PASS_REGULAR_EXPRESSION "invalid value for --backend")
-    find_package(Python3 QUIET COMPONENTS Interpreter)
     if (Python3_Interpreter_FOUND)
         add_test(NAME converter-cli COMMAND Python3::Interpreter
             ${CMAKE_CURRENT_SOURCE_DIR}/test-conversion.py $<TARGET_FILE:omnivoice-cli>)
@@ -39,6 +42,17 @@ add_test(NAME wav-and-resampling COMMAND omnivoice-test-audio)
 set(OMNIVOICE_TEST_MODEL "" CACHE FILEPATH "Full converted OmniVoice model for optional Higgs integration tests")
 if (OMNIVOICE_TEST_MODEL)
     add_test(NAME higgs-encoder COMMAND omnivoice-test-audio "${OMNIVOICE_TEST_MODEL}")
+endif()
+
+if (TARGET omnivoice_cpp)
+    add_test(NAME python-synthesis COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test-python.py" "$<TARGET_FILE_DIR:omnivoice_cpp>")
+    set_tests_properties(python-synthesis PROPERTIES SKIP_RETURN_CODE 77)
+    if (OMNIVOICE_TEST_MODEL)
+        add_test(NAME python-cloning COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test-python.py" "$<TARGET_FILE_DIR:omnivoice_cpp>" "${OMNIVOICE_TEST_MODEL}")
+        set_tests_properties(python-cloning PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 foreach(backend IN ITEMS METAL CUDA VULKAN)

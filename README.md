@@ -4,9 +4,9 @@
 
 Generate speech locally from UTF-8 text with [OmniVoice](https://github.com/k2-fsa/OmniVoice). One C++17 command handles automatic voice selection, voice design and voice cloning. It writes a **24 kHz mono PCM16 WAV**. For cloning, add a reference WAV and its transcript.
 
-The runtime uses [ggml](https://github.com/ggml-org/ggml) and ICU. It runs on the CPU or a GPU through [Metal](#apple-gpu-metal), [CUDA or Vulkan](#cuda-and-vulkan). Python is only needed for model conversion and optional developer tools. Once the model is converted, synthesis runs offline without PyTorch or a Python environment.
+The runtime uses [ggml](https://github.com/ggml-org/ggml) and ICU. It runs on the CPU or a GPU through [Metal](#apple-gpu-metal), [CUDA or Vulkan](#cuda-and-vulkan). After conversion, the CLI runs offline without Python or PyTorch. The optional [Python bindings](#python) use the same native inference engine.
 
-[Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
+[Build](#build) · [Convert the model](#convert-the-model) · [Generate speech](#generate-speech) · [Python](#python) · [CLI options](#cli-options) · [Performance](#performance) · [Tests](#tests) · [Troubleshooting](#troubleshooting)
 
 ## Build
 
@@ -190,6 +190,50 @@ Describe the desired voice in `--instruct`. Use `-t` for the words to speak.
     -o designed.wav
 ```
 
+## Python
+
+From a checkout with the ggml submodule and [build dependencies](#build), use Python 3.9+ with development headers. In a virtual environment, run the following from the repository root.
+
+```sh
+python -m pip install .
+```
+
+This builds the [pybind11 extension](python/bindings.cpp) and installs NumPy. The wheel includes the native engine and ggml. It uses the system ICU libraries and the same [converted model](#convert-the-model) as the CLI. Metal is enabled by default on macOS. For CUDA or Vulkan, add `-Ccmake.define.GGML_CUDA=ON` or `-Ccmake.define.GGML_VULKAN=ON` to the pip command. The Python build has its own CMake configuration.
+
+```python
+from omnivoice_cpp import OmniVoice, save_wav
+
+with OmniVoice("models/omnivoice.bin", backend="auto", n_threads=4) as model:
+    print(model.backend, model.sample_rate)
+    audio = model.generate("Good morning, everyone.", language="en", num_step=8)
+
+save_wav("hello.wav", audio)
+```
+
+`generate()` returns a one-dimensional NumPy `float32` array of raw mono samples at 24 kHz. It stays valid after the model closes. `save_wav()` uses the CLI's peak normalization and PCM16 writer. Reuse a model for multiple sentences. Inference releases the Python GIL and calls on one model run serially. Use `with` or call `close()` to release the weights.
+
+For a single clone, pass `ref_audio="reference.wav"` and `ref_text="..."` to `generate()`. To reuse the voice, encode it once with a model that has the Higgs encoder. You can also pass `(mono_float_samples, sample_rate)` in place of the WAV path.
+
+```python
+from omnivoice_cpp import OmniVoice, save_wav
+
+with OmniVoice("models/omnivoice.bin") as model:
+    prompt = model.create_voice_clone_prompt(
+        "reference.wav", "The morning sun was just beginning to shine through the trees."
+    )
+    for i, text in enumerate(["Hello again.", "How was your trip?"]):
+        audio = model.generate(text, language="en", voice_clone_prompt=prompt)
+        save_wav(f"line-{i}.wav", audio)
+```
+
+The [synthesis and voice design example](examples/python/synthesize.py) writes `speech.wav` and `designed.wav`. The [cloning example](examples/python/clone_voice.py) uses the first file as a synthetic reference. Both examples use 8 steps for a quick run. The API defaults to 32. See the [Python signatures](python/omnivoice_cpp.pyi) for all generation controls.
+
+```sh
+python examples/python/synthesize.py models/omnivoice.bin
+python examples/python/clone_voice.py models/omnivoice.bin speech.wav \
+    "The morning sun was just beginning to shine through the trees."
+```
+
 ## CLI options
 
 | Option | Default | Meaning |
@@ -338,6 +382,8 @@ cmake -S . -B build -DBUILD_TESTING=ON \
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+To test the Python extension, install `pybind11`, `numpy` and `safetensors` in the selected interpreter and add `-DOMNIVOICE_BUILD_PYTHON=ON` to the configure command (CMake 3.18+). This enables `python-synthesis` with a small offline model. Set `OMNIVOICE_TEST_MODEL` to a full model to enable `python-cloning`.
 
 For GPU integration tests, enable the matching ggml backend and configure with `-DOMNIVOICE_TEST_MODEL="$PWD/models/omnivoice.bin"` and one or more of `-DOMNIVOICE_TEST_METAL=ON`, `-DOMNIVOICE_TEST_CUDA=ON` or `-DOMNIVOICE_TEST_VULKAN=ON`. Each test compares reference indices, one-step predictions and decoded samples against CPU results and exercises guided generation. The `gpu-cli` test also runs end-to-end synthesis with `--backend gpu`.
 

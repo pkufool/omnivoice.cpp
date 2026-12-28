@@ -13,6 +13,12 @@ endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(OMNIVOICE_BUILD_EXAMPLES "Build examples" ON)
+option(OMNIVOICE_BUILD_PYTHON "Build the pybind11 Python extension" OFF)
+
+if (OMNIVOICE_BUILD_PYTHON)
+    # The Python wheel links the static ggml libraries into a shared module.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # ggml
 if (NOT TARGET ggml)
@@ -25,6 +31,10 @@ if (NOT TARGET ggml)
 endif()
 
 add_subdirectory(src)
+
+if (OMNIVOICE_BUILD_PYTHON)
+    add_subdirectory(python)
+endif()
 
 if (OMNIVOICE_BUILD_EXAMPLES)
     add_subdirectory(examples)

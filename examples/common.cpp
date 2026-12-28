@@ -1,4 +1,5 @@
 #include "common.h"
+#include "../src/params.h"
 #include <cstdio>
 #include <cerrno>
 #include <cctype>
@@ -6,7 +7,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
-#include <string_view>
 
 void omnivoice_cli_params_print_usage(const char * prog) {
     fprintf(stderr, "\n");
@@ -82,16 +82,7 @@ bool omnivoice_cli_params_parse(int argc, char ** argv, omnivoice_cli_params & p
         else if (arg == "--ref-text")       params.ref_text = value;
         else if (arg == "--language")       params.language = value;
         else if (arg == "--instruct")       params.instruct = value;
-        else if (arg == "--backend") {
-            const std::string_view name(value);
-            if (name == "auto") params.backend = OMNIVOICE_BACKEND_AUTO;
-            else if (name == "cpu") params.backend = OMNIVOICE_BACKEND_CPU;
-            else if (name == "gpu") params.backend = OMNIVOICE_BACKEND_GPU;
-            else if (name == "metal") params.backend = OMNIVOICE_BACKEND_METAL;
-            else if (name == "cuda") params.backend = OMNIVOICE_BACKEND_CUDA;
-            else if (name == "vulkan") params.backend = OMNIVOICE_BACKEND_VULKAN;
-            else valid = false;
-        }
+        else if (arg == "--backend")        valid = parse_backend(value, params.backend);
         else if (arg == "--num-step")       valid = parse_int(value, p.num_step);
         else if (arg == "--threads")        valid = parse_int(value, p.n_threads);
         else if (arg == "--guidance-scale") valid = parse_float(value, p.guidance_scale);

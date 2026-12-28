@@ -7,6 +7,7 @@
 #include "audio.h"
 #include "backend.h"
 #include "higgs.h"
+#include "params.h"
 #include "tokenizer.h"
 #include "ggml-cpp.h"
 
@@ -868,15 +869,6 @@ int omnivoice_save_tokens(const char * path, const int32_t * tokens, int n_codeb
     return output ? 0 : -1;
 }
 
-static bool valid_params(const omnivoice_params & p) {
-    return p.num_step > 0 && p.n_threads > 0 && p.n_threads <= GGML_MAX_N_THREADS &&
-           std::isfinite(p.guidance_scale) && std::isfinite(p.layer_penalty_factor) &&
-           std::isfinite(p.position_temperature) && p.position_temperature >= 0 &&
-           std::isfinite(p.class_temperature) && p.class_temperature >= 0 &&
-           std::isfinite(p.t_shift) && p.t_shift > 0 && std::isfinite(p.speed) && p.speed > 0 &&
-           std::isfinite(p.duration) && p.duration >= 0;
-}
-
 int omnivoice_generate(
     struct omnivoice_context * ctx,
     const char * text,
@@ -894,7 +886,7 @@ int omnivoice_generate(
     if (!out_tokens || !out_n_codebooks || !out_n_frames) return -1;
     *out_tokens = nullptr;
     *out_n_codebooks = *out_n_frames = 0;
-    if (!ctx || !text || !*text || !valid_params(params)) return -1;
+    if (!ctx || !text || !*text || invalid_parameter(params)) return -1;
     const auto & hp = ctx->model.hparams;
     const int C = hp.num_audio_codebook;
     if (ref_tokens) {
