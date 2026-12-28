@@ -30,9 +30,12 @@ install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
     if variant in ("cu11", "cu12"):
         if variant == "cu11":
             version = "11.8.0"
-            # One PTX target keeps the 11.8 wheels below PyPI's default size
-            # limit and avoids Hopper PDL intrinsics missing from nvcc 11.8.
-            architectures = "75-virtual"
+            # Maxwell needs compute_52 PTX. Keep Turing kernels for newer GPUs.
+            architectures = "52-virtual;75-virtual"
+            # OmniVoice uses floating-point attention, even with quantized
+            # weights. Omit unused KV formats to keep the dual-target wheel small.
+            cmake["GGML_CUDA_FA_QUANTS"] = "f16-f16"
+            cibw["test-command"].append('python "{project}/.github/wheels/check_cu11.py"')
             project["dependencies"] += [
                 "nvidia-cuda-runtime-cu11==11.8.89",
                 "nvidia-cublas-cu11==11.11.3.6",
