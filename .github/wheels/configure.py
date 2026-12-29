@@ -8,7 +8,9 @@ import tomllib
 import tomli_w
 
 
-def configure(config, variant, windows):
+def configure(config, variant, windows, *, include_sm52=False):
+    if include_sm52 and variant != "cu11":
+        raise ValueError("--include-sm52 is only available for cu11")
     project = config["project"]
     project["name"] = f"omnivoice-cpp-{variant}"
     skbuild = config["tool"]["scikit-build"]
@@ -30,9 +32,17 @@ install -m 755 /opt/wheel-tools/bin/ninja /usr/local/bin/ninja
     if variant in ("cu11", "cu12"):
         if variant == "cu11":
             version = "11.8.0"
-            # One PTX target keeps the 11.8 wheels below PyPI's default size
-            # limit and avoids Hopper PDL intrinsics missing from nvcc 11.8.
-            architectures = "75-virtual"
+            # Release wheels start at Turing. A private build can also carry
+            # Maxwell PTX without losing the Turing kernels on newer GPUs.
+            targets = ("52", "75") if include_sm52 else ("75",)
+            architectures = ";".join(f"{cc}-virtual" for cc in targets)
+            if include_sm52:
+                # Keep custom wheels distinct from the release files.
+                project["version"] += "+sm52"
+                # Only floating-point KV is used, even with quantized weights.
+                cmake["GGML_CUDA_FA_QUANTS"] = "f16-f16"
+            expected = " ".join(f"sm_{cc}" for cc in targets)
+            cibw["test-command"].append(f'python "{{project}}/.github/wheels/check_cu11.py" {expected}')
             project["dependencies"] += [
                 "nvidia-cuda-runtime-cu11==11.8.89",
                 "nvidia-cublas-cu11==11.11.3.6",
@@ -95,8 +105,13 @@ tar -xzf /tmp/headers.tar.gz --strip-components=1 -C /opt/vulkan
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("variant", choices=("cu11", "cu12", "vulkan"))
+    parser.add_argument("--include-sm52", action="store_true",
+                        help="include Maxwell PTX alongside Turing in a custom cu11 wheel")
     args = parser.parse_args()
     path = Path("pyproject.toml")
     config = tomllib.loads(path.read_text(encoding="utf-8"))
-    configure(config, args.variant, sys.platform == "win32")
+    try:
+        configure(config, args.variant, sys.platform == "win32", include_sm52=args.include_sm52)
+    except ValueError as error:
+        parser.error(str(error))
     path.write_text(tomli_w.dumps(config), encoding="utf-8")

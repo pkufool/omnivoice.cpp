@@ -55,11 +55,37 @@ cmake --build build-gpu --target omnivoice-cli -j
     --language zh -t "推开窗户，我听见了远处的鸟鸣。" -o speech.wav
 ```
 
-CUDA 11.8 的 wheel 在 Linux 上使用 GCC 11，在 Windows 上使用 MSVC 14.38。对于计算能力 7.5 及以上的 GPU，可在 CMake 配置命令中添加 `-DCMAKE_CUDA_ARCHITECTURES=75-virtual`，与 wheel 使用相同的编译目标。这样可以避免 Linux 下为 Hopper 编译时，ggml 调用 CUDA 11.8 缺少的设备函数而导致编译失败。
+CUDA 11.8 的 wheel 在 Linux 上使用 GCC 11，在 Windows 上使用 MSVC 14.38。在 CMake 配置命令中添加 `-DCMAKE_CUDA_ARCHITECTURES=75-virtual` 即可使用与标准 CUDA 11.8 wheel 相同的编译目标。这样可以避免 Linux 下为 Hopper 编译时，ggml 调用 CUDA 11.8 缺少的设备函数而导致编译失败。
 
 默认使用 `--backend auto`，依次尝试 **Metal（macOS）、CUDA（NVIDIA 显卡）和 Vulkan**，选择第一个支持模型注意力算子且初始化成功的可见设备。如果没有可用的 GPU，就回退到 CPU。命令行会显示实际使用的设备名，例如 `Metal MTL0`、`CUDA0`、`Vulkan0` 或 `CPU`。单个设备需要有足够的可用内存来容纳模型权重和推理计算图。
 
 用 `--backend gpu` 强制使用 GPU，或用 `--backend cuda`、`--backend vulkan`、`--backend metal` 指定后端。这四种选项在找不到符合要求的 GPU 时都会报错退出。如果只想测试 GPU 性能，请向[性能测试脚本](#复现性能测试)传入 `--cli build-gpu/bin/omnivoice-cli --backend gpu`。
+
+#### 旧款 NVIDIA 显卡
+
+两种标准 CUDA wheel 都要求计算能力达到 **7.5 或以上**。对于计算能力为 **5.2 至 7.2** 的 Maxwell、Pascal 或 Volta 显卡，可以在 GitHub 上构建 CUDA 11.8 wheel。驱动需支持 CUDA 11.8 PTX。
+
+1. 打开 [Actions → Older NVIDIA GPU wheels](https://github.com/pkufool/omnivoice.cpp/actions/workflows/legacy-cuda.yml)。如果没有仓库写入权限，请在自己的 fork 中启用 Actions 并打开同名工作流。
+2. 点击 **Run workflow**，选择 **Linux**、**Windows** 或 **Both**，再点击 **Run workflow** 开始构建。
+3. 构建完成后，在运行页面的 **Artifacts** 下下载 `wheels-linux-x86_64-cu11-sm52` 或 `wheels-windows-amd64-cu11-sm52`。解压后，选择与 CPython 版本（3.9–3.15）匹配且文件名含 `+sm52` 的文件，[安装 wheel](#从-github-actions-安装-wheel)。
+
+该手动工作流只构建所选平台的 CUDA 11.8 wheel。每个 wheel 都包含计算能力 5.2 和 7.5 的 PTX。工作流会逐一检查这两个编译目标，并离线汇编 Maxwell 内核。GitHub 托管的构建机使用 CPU 测试语音合成。要在自己的 GPU 上验证推理，请使用[已转换的模型](#转换模型)并指定 `--backend cuda`。
+
+如需**在本地编译**，请使用 CUDA Toolkit 11.8 或 12.x。[CUDA 13 已停止为 Turing 之前的架构提供编译支持](https://developer.nvidia.com/blog/whats-new-and-important-in-cuda-toolkit-13-0/)。
+
+在 [NVIDIA 旧款显卡列表](https://developer.nvidia.com/cuda/gpus/legacy) 中查找显卡的计算能力，去掉小数点即可得到编译目标。以下命令适用于 GTX 980（5.2）。如果使用 GTX 1080，将 `52` 换成 `61`，如果使用 V100，则换成 `70`。
+
+```sh
+cmake -S . -B build-legacy -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=52-virtual
+cmake --build build-legacy --config Release --target omnivoice-cli -j 3
+```
+
+要同时安装 Python 包、命令行程序和 HTTP 服务，请激活一个新的虚拟环境，在仓库根目录中运行以下命令。本地构建使用系统中的 CUDA 库。
+
+```sh
+python -m pip install . -Ccmake.define.GGML_CUDA=ON -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=52-virtual
+omnivoice-cli -m models/omnivoice.bin --backend cuda --language zh -t "你好，这是语音合成测试。" -o maxwell.wav
+```
 
 ## 转换模型
 
@@ -226,9 +252,13 @@ Linux x86-64 和 Windows x64 还可选择单独的 GPU 构建产物。**每个�
 | `-cu12` | `omnivoice-cpp-cu12` | NVIDIA 计算能力 7.5 及以上，驱动需支持 CUDA 12.8 PTX。 |
 | `-vulkan` | `omnivoice-cpp-vulkan` | 需要兼容的 Vulkan 显卡驱动 |
 
-请根据 `nvidia-smi` 显示的 CUDA 版本选择 wheel。CUDA 12.8 及以上（包括 13.x）推荐使用 `cu12`，CUDA 11.8 至 12.7 推荐使用 `cu11`。两个版本都包含 PTX 代码，需要驱动在运行时编译。[旧驱动可能无法编译对应版本的 PTX](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)。为了减小包体积，`cu11` 只编译计算能力 7.5 的 PTX，`cu12` 还包含针对计算能力 8.0 和 9.0 优化的内核。pip 会自动安装匹配的 CUDA 运行库和 cuBLAS，无需在系统中另行安装 CUDA Toolkit。
+使用[旧款 NVIDIA 显卡](#旧款-nvidia-显卡)时，可手动运行工作流或在本地编译。计算能力达到 7.5 及以上时，请根据 `nvidia-smi` 显示的 CUDA 版本选择 wheel。CUDA 12.8 及以上（包括 13.x）推荐使用 `cu12`，CUDA 11.8 至 12.7 推荐使用 `cu11`。
 
-运行 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` 可查看已编译的后端，`model.backend` 则显示实际选中的设备。需要指定 GPU 时，传入 `backend="cuda"` 或 `backend="vulkan"`。默认的 `auto` 模式可回退到 CPU。CI 会检查已编译的后端并测试 CPU 语音合成，验证 GPU 推理还需要兼容的设备。
+驱动会在运行时编译 PTX。`cu11` 包含计算能力 7.5 的 PTX，`cu12` 包含 7.5、8.0 和 9.0 的 PTX。[旧驱动可能无法编译对应版本的 PTX](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)。pip 会自动安装匹配的 CUDA 运行库和 cuBLAS，无需在系统中另行安装 CUDA Toolkit。
+
+运行 `python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` 可查看已编译的后端，`model.backend` 则显示实际选中的设备。需要指定 GPU 时，传入 `backend="cuda"` 或 `backend="vulkan"`。默认的 `auto` 模式可回退到 CPU。
+
+旧款显卡的手动工作流会在临时克隆的仓库中先运行 `python .github/wheels/configure.py cu11 --include-sm52`，再运行 cibuildwheel。该脚本会改写 `pyproject.toml`，并给 wheel 版本号加上 `+sm52` 后缀。标准构建不启用该选项。
 
 推送 `v*` 标签或更新 `ci/wheels` 分支会触发构建，也可以在 **Actions → Python wheels → Run workflow** 手动启动。上传前，CI 会在独立环境中安装每个 wheel，检查两个命令能否运行，并用小型合成模型对比命令行程序与 Python 接口生成的 WAV 文件。构建产物保存在 GitHub，工作流不会发布到 PyPI。
 

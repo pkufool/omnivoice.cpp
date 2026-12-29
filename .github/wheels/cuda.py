@@ -34,7 +34,10 @@ def install(version, root):
         download(f"redistrib_{version}.json", MANIFESTS[version], manifest)
         packages = json.loads(manifest.read_bytes())
         # ggml includes nvml.h even though it loads the driver library at runtime.
-        for name in ("cuda_nvcc", "cuda_cccl", "cuda_cudart", "cuda_nvml_dev", "libcublas"):
+        components = ["cuda_nvcc", "cuda_cccl", "cuda_cudart", "cuda_nvml_dev", "libcublas"]
+        if version == "11.8.0":
+            components.append("cuda_cuobjdump")
+        for name in components:
             package = packages[name][target]
             archive = Path(tmp) / Path(package["relative_path"]).name
             print(f"Installing {archive.name}", flush=True)

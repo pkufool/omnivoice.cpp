@@ -55,11 +55,37 @@ cmake --build build-gpu --target omnivoice-cli -j
     --language en -t "I could hear the birds singing outside my window." -o speech.wav
 ```
 
-For CUDA 11.8, the wheel builds use GCC 11 on Linux and MSVC 14.38 on Windows. Add `-DCMAKE_CUDA_ARCHITECTURES=75-virtual` to the configure command to match the wheels on GPUs with compute capability 7.5 or newer. This avoids a Linux build failure when ggml targets Hopper and calls device functions missing from CUDA 11.8.
+For CUDA 11.8, the wheel builds use GCC 11 on Linux and MSVC 14.38 on Windows. Add `-DCMAKE_CUDA_ARCHITECTURES=75-virtual` to match the standard CUDA 11.8 wheels. Specifying a target avoids a Linux build failure when ggml targets Hopper and calls device functions missing from CUDA 11.8.
 
 The default `--backend auto` tries **Metal on macOS, CUDA on NVIDIA GPUs, then Vulkan**. It selects the first visible device that supports the model's attention operation and initializes successfully. If none qualifies, it uses the CPU. The CLI reports the selected device, such as `Metal MTL0`, `CUDA0`, `Vulkan0` or `CPU`. The weights and each inference graph must fit on that device.
 
 Use `--backend gpu` to require a GPU or `--backend cuda`, `--backend vulkan` or `--backend metal` to require a specific backend. All four options fail if no matching GPU is available. For GPU-only measurements, pass `--cli build-gpu/bin/omnivoice-cli --backend gpu` to the [benchmark script](#reproduce-the-benchmark).
+
+#### Older NVIDIA GPUs
+
+Both standard CUDA wheels require compute capability **7.5 or newer**. For Maxwell, Pascal or Volta GPUs with compute capability **5.2 through 7.2**, you can build a CUDA 11.8 wheel on GitHub. The driver must support CUDA 11.8 PTX.
+
+1. Open [Actions → Older NVIDIA GPU wheels](https://github.com/pkufool/omnivoice.cpp/actions/workflows/legacy-cuda.yml). If you lack write access, open the same workflow in your fork and enable Actions there.
+2. Click **Run workflow**, select **Linux**, **Windows** or **Both**, then click **Run workflow** to start the build.
+3. When the run finishes, download `wheels-linux-x86_64-cu11-sm52` or `wheels-windows-amd64-cu11-sm52` under **Artifacts**. Unzip it and [install the wheel](#install-a-wheel-from-github-actions) matching your CPython version (3.9–3.15). Look for `+sm52` in the filename.
+
+This manual workflow builds only the selected CUDA 11.8 wheels. It includes PTX for 5.2 and 7.5, checks both targets in each wheel and assembles the Maxwell kernels offline. The hosted runners test synthesis on CPU. Use `--backend cuda` with a [converted model](#convert-the-model) to test your GPU.
+
+To **build locally**, use CUDA Toolkit 11.8 or 12.x. [CUDA 13 dropped compilation for GPUs older than Turing](https://developer.nvidia.com/blog/whats-new-and-important-in-cuda-toolkit-13-0/).
+
+Look up the GPU in [NVIDIA's legacy GPU table](https://developer.nvidia.com/cuda/gpus/legacy). Use its compute capability without the decimal point. The example targets a GTX 980 (5.2). Replace `52` with `61` for a GTX 1080 or `70` for a V100.
+
+```sh
+cmake -S . -B build-legacy -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=52-virtual
+cmake --build build-legacy --config Release --target omnivoice-cli -j 3
+```
+
+For the Python package, CLI and server, run this in a fresh virtual environment from the repository root. The local build uses the system CUDA libraries.
+
+```sh
+python -m pip install . -Ccmake.define.GGML_CUDA=ON -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=52-virtual
+omnivoice-cli -m models/omnivoice.bin --backend cuda --language en -t "Hello from Maxwell." -o maxwell.wav
+```
 
 ## Convert the model
 
@@ -226,9 +252,13 @@ Linux x86-64 and Windows x64 also have separate GPU artifacts. **Install one var
 | `-cu12` | `omnivoice-cpp-cu12` | NVIDIA compute capability 7.5+ with a driver supporting CUDA 12.8 PTX |
 | `-vulkan` | `omnivoice-cpp-vulkan` | Vulkan with a compatible GPU driver |
 
-Check the CUDA version reported by `nvidia-smi`. Use `cu12` for CUDA 12.8 or newer (including 13.x), or `cu11` for CUDA 11.8 through 12.7. Both wheels ship PTX, which the driver compiles at runtime. [Older drivers may lack the required PTX support](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html). The smaller `cu11` build targets compute capability 7.5. The `cu12` build adds specialized kernels for 8.0 and 9.0. Pip installs the matching CUDA runtime and cuBLAS. You don't need a system CUDA Toolkit to use a wheel.
+For [older NVIDIA GPUs](#older-nvidia-gpus), use the manual workflow or build locally. For compute capability 7.5 or newer, check the CUDA version reported by `nvidia-smi`. Use `cu12` for CUDA 12.8 or newer (including 13.x), or `cu11` for CUDA 11.8 through 12.7.
 
-`python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU. CI checks which backends were compiled and runs CPU synthesis. GPU inference needs a compatible device.
+The driver compiles PTX at runtime. `cu11` targets 7.5 and `cu12` targets 7.5, 8.0 and 9.0. [Older drivers may lack the required PTX support](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html). Pip installs the matching CUDA runtime and cuBLAS. You don't need a system CUDA Toolkit to use a wheel.
+
+`python -c "import omnivoice_cpp as ov; print(ov.compiled_backends)"` lists the backends in the installed wheel. `model.backend` reports the device actually selected. Use `backend="cuda"` or `backend="vulkan"` to require that backend. The default `auto` can fall back to CPU.
+
+The manual build runs `python .github/wheels/configure.py cu11 --include-sm52` before cibuildwheel in a disposable checkout. The helper rewrites `pyproject.toml` and adds `+sm52` to the wheel version. Standard builds omit this option.
 
 Pushing a `v*` tag or updating the `ci/wheels` branch starts a build. You can also use **Actions → Python wheels → Run workflow**. Before upload, CI installs each wheel, checks both commands and compares the CLI's WAV with the Python API's output on a small synthetic model. The workflow stores artifacts on GitHub and does not publish to PyPI.
 

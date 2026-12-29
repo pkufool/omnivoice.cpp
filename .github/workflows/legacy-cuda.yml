@@ -1,0 +1,37 @@
+name: Older NVIDIA GPU wheels
+run-name: CUDA 11.8 wheels for SM 5.2+ (${{ inputs.platform }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform
+        type: choice
+        required: true
+        default: Both
+        options:
+          - Both
+          - Linux
+          - Windows
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: inputs.platform == 'Both' || inputs.platform == 'Linux'
+    uses: ./.github/workflows/build-wheel.yml
+    with:
+      platform: linux-x86_64-cu11
+      runner: ubuntu-24.04
+      variant: cu11
+      include_sm52: true
+
+  windows:
+    if: inputs.platform == 'Both' || inputs.platform == 'Windows'
+    uses: ./.github/workflows/build-wheel.yml
+    with:
+      platform: windows-amd64-cu11
+      runner: windows-2022
+      variant: cu11
+      include_sm52: true
